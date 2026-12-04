@@ -1,0 +1,784 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Behavioral Data Pipeline · Stage 0–8 可视化迭代工作台</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-soft: #eff6ff;
+      --green: #16a34a;
+      --green-soft: #f0fdf4;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --red: #dc2626;
+      --red-soft: #fef2f2;
+      --purple: #7c3aed;
+      --purple-soft: #f5f3ff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      height: 100vh;
+      overflow: hidden;
+      font-size: 14px;
+    }
+    /* Sidebar */
+    aside {
+      width: 270px;
+      background: #0f172a;
+      color: #e2e8f0;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #1e293b;
+      flex-shrink: 0;
+    }
+    .brand {
+      padding: 18px 18px 14px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .brand h1 { font-size: 15px; margin: 0 0 4px; color: #fff; letter-spacing: 0.2px; }
+    .brand p { font-size: 12px; margin: 0; color: #94a3b8; }
+    .nav-group { padding: 12px 10px 6px; }
+    .nav-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.8px; color: #64748b; padding: 0 10px 6px; }
+    .nav-item {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 9px 12px; border-radius: 8px; cursor: pointer;
+      color: #cbd5e1; margin-bottom: 2px; transition: background 0.15s;
+      font-size: 13px;
+    }
+    .nav-item:hover { background: #1e293b; color: #fff; }
+    .nav-item.active { background: var(--primary); color: #fff; font-weight: 600; }
+    .runs-list { flex: 1; overflow-y: auto; padding: 4px 10px 16px; }
+    .run-pill {
+      padding: 9px 11px; border-radius: 8px; cursor: pointer; margin-bottom: 5px;
+      background: #1e293b; border: 1px solid transparent; transition: all 0.15s;
+    }
+    .run-pill:hover { border-color: #475569; }
+    .run-pill.active { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
+    .run-pill .title { font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .run-pill .sub { font-size: 11px; color: #94a3b8; margin-top: 3px; display: flex; gap: 6px; align-items: center; }
+    .run-pill.active .sub { color: #dbeafe; }
+
+    /* Main */
+    main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+    header {
+      background: var(--card); border-bottom: 1px solid var(--border);
+      padding: 14px 24px; display: flex; align-items: center; justify-content: space-between;
+    }
+    header h2 { margin: 0; font-size: 17px; }
+    .content { flex: 1; overflow-y: auto; padding: 20px 24px 40px; }
+
+    /* Cards & Grids */
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .card {
+      background: var(--card); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px; margin-bottom: 16px;
+      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+    }
+    .stat-label { font-size: 12px; color: var(--muted); }
+    .stat-value { font-size: 26px; font-weight: 700; margin-top: 4px; }
+    .stat-sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+
+    /* Badges & Buttons */
+    .badge {
+      display: inline-block; padding: 2px 8px; border-radius: 999px;
+      font-size: 11px; font-weight: 600;
+    }
+    .b-green { background: var(--green-soft); color: var(--green); border: 1px solid #bbf7d0; }
+    .b-amber { background: var(--amber-soft); color: var(--amber); border: 1px solid #fde68a; }
+    .b-red { background: var(--red-soft); color: var(--red); border: 1px solid #fecaca; }
+    .b-blue { background: var(--primary-soft); color: var(--primary); border: 1px solid #bfdbfe; }
+    .b-purple { background: var(--purple-soft); color: var(--purple); border: 1px solid #ddd6fe; }
+    .b-gray { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+
+    button {
+      border: 1px solid var(--border); background: #fff; color: var(--text);
+      padding: 7px 13px; border-radius: 7px; cursor: pointer; font-size: 13px; font-weight: 500;
+    }
+    button:hover { background: #f1f5f9; }
+    button.primary { background: var(--primary); color: #fff; border-color: var(--primary); }
+    button.primary:hover { background: #1d4ed8; }
+    button.sm { padding: 4px 9px; font-size: 12px; }
+    button.pass { background: var(--green-soft); color: var(--green); border-color: #86efac; }
+    button.reject { background: var(--red-soft); color: var(--red); border-color: #fca5a5; }
+
+    /* Controls & Tables */
+    .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
+    input[type="text"], select {
+      border: 1px solid var(--border); border-radius: 7px; padding: 7px 11px;
+      font-size: 13px; background: #fff; color: var(--text);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; background: #f8fafc; }
+    tr:hover td { background: #f8fafc; }
+
+    /* Stage Stepper */
+    .stepper {
+      display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 16px;
+    }
+    .step-tab {
+      flex: 1; min-width: 112px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 9px; padding: 9px 11px; cursor: pointer; transition: all 0.15s;
+    }
+    .step-tab:hover { border-color: var(--primary); }
+    .step-tab.active { border-color: var(--primary); background: var(--primary-soft); box-shadow: 0 0 0 1px var(--primary); }
+    .step-tab .s-top { display: flex; justify-content: space-between; font-size: 11px; font-weight: 700; color: var(--muted); }
+    .step-tab.active .s-top { color: var(--primary); }
+    .step-tab .s-name { font-size: 13px; font-weight: 600; margin-top: 3px; }
+    .step-tab .s-cnt { font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+    /* Evidence & Pre blocks */
+    .ev-pill {
+      display: inline-block; font-size: 12px; background: #f1f5f9; border: 1px solid #cbd5e1;
+      border-radius: 6px; padding: 3px 8px; margin: 3px 4px 3px 0; cursor: pointer;
+    }
+    .ev-pill:hover { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+    .col-pre { background: var(--green-soft); border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px; }
+    .col-dec { background: var(--primary-soft); border: 1px solid #bfdbfe; border-radius: 8px; padding: 12px; }
+    .col-post { background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; padding: 12px; }
+    pre {
+      background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px;
+      overflow-x: auto; font-size: 12px; line-height: 1.5; margin: 8px 0 0;
+    }
+    .bar-bg { height: 8px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; background: var(--primary); border-radius: 999px; }
+    .seg-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; background: #fff; }
+    .seg-card.highlight { border-color: var(--primary); background: var(--primary-soft); }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(15, 23, 42, 0.45);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #fff; border-radius: 12px; width: 680px; max-width: 92vw; max-height: 80vh;
+      overflow-y: auto; padding: 20px; box-shadow: 0 20px 40px rgba(0,0,0,0.2);
+    }
+    mark { background: #fef08a; padding: 1px 2px; border-radius: 3px; }
+  </style>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <h1>Behavioral Data Pipeline</h1>
+      <p>Stage 0–8 可视化数据迭代工作台</p>
+    </div>
+    <div class="nav-group">
+      <div class="nav-label">导航</div>
+      <div class="nav-item active" id="nav-dashboard" onclick="openView('dashboard')">📊 总览看板</div>
+      <div class="nav-item" id="nav-books" onclick="openView('books')">📚 Stage 0 书库筛选</div>
+      <div class="nav-item" id="nav-interviews" onclick="openView('interviews')">🎙️ Stage 0 访谈筛选</div>
+    </div>
+    <div class="nav-group" style="padding-bottom:4px;">
+      <div class="nav-label">已接入实例（点击查看 0~8 阶段）</div>
+    </div>
+    <div class="runs-list" id="runs-list"></div>
+  </aside>
+
+  <main>
+    <header>
+      <h2 id="page-title">总览看板</h2>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <span id="status-msg" style="font-size:12px;color:var(--muted);"></span>
+        <button onclick="refreshAll()">刷新数据</button>
+      </div>
+    </header>
+    <div class="content" id="content">加载中...</div>
+  </main>
+
+  <div class="modal-backdrop" id="ev-modal" onclick="if(event.target===this) closeModal()">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+        <strong id="ev-modal-title">原文引文回溯</strong>
+        <button class="sm" onclick="closeModal()">关闭</button>
+      </div>
+      <div id="ev-modal-body"></div>
+    </div>
+  </div>
+
+<script>
+const STATE = {
+  view: 'dashboard',
+  overview: null,
+  currentRunId: null,
+  currentRun: null,
+  currentStageTab: 'stage_1',
+  catalogFilter: { tier: 'A_recommended', q: '' },
+  exportFormat: 'raw',
+  exportData: null,
+};
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+}
+
+function setStatus(msg) {
+  document.getElementById('status-msg').textContent = msg;
+}
+
+async function api(url, opts) {
+  const res = await fetch(url, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+async function refreshAll() {
+  setStatus('正在刷新...');
+  STATE.overview = await api('/api/overview');
+  renderSidebarRuns();
+  if (STATE.view === 'run' && STATE.currentRunId) {
+    await loadRun(STATE.currentRunId);
+  } else {
+    renderMain();
+  }
+  setStatus('已更新');
+}
+
+function renderSidebarRuns() {
+  const box = document.getElementById('runs-list');
+  const runs = STATE.overview?.runs || [];
+  if (!runs.length) {
+    box.innerHTML = '<div style="font-size:12px;color:#64748b;padding:8px 10px;">暂无已接入实例，请先在 Stage 0 筛选接入</div>';
+    return;
+  }
+  box.innerHTML = runs.map(r => {
+    const active = STATE.view === 'run' && STATE.currentRunId === r.run_id ? 'active' : '';
+    const icon = r.source_type === 'interview' ? '🎙️' : '📖';
+    const doneCount = ['stage_0','stage_1','stage_2_mentions','stage_3','stage_4a','stage_4b','stage_5','stage_6','stage_8_samples']
+      .filter(k => r.stage_status?.[k]?.present).length;
+    return `
+      <div class="run-pill ${active}" onclick="loadRun('${esc(r.run_id)}')">
+        <div class="title">${icon} ${esc(r.title)}</div>
+        <div class="sub">
+          <span>${r.valid ? '✓ 校验通过' : '⚠ ' + r.total_errors + '错'}</span>
+          <span>· 进度 ${doneCount}/9</span>
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function openView(v) {
+  STATE.view = v;
+  ['dashboard','books','interviews'].forEach(id => {
+    document.getElementById('nav-' + id).classList.toggle('active', id === v);
+  });
+  renderSidebarRuns();
+  renderMain();
+}
+
+async function loadRun(runId) {
+  STATE.view = 'run';
+  STATE.currentRunId = runId;
+  ['dashboard','books','interviews'].forEach(id => document.getElementById('nav-' + id).classList.remove('active'));
+  renderSidebarRuns();
+  setStatus('加载实例 ' + runId + '...');
+  STATE.currentRun = await api('/api/runs/' + encodeURIComponent(runId));
+  STATE.exportData = null;
+  renderMain();
+  setStatus('');
+}
+
+async function renderMain() {
+  const el = document.getElementById('content');
+  if (STATE.view === 'dashboard') {
+    document.getElementById('page-title').textContent = '总览看板 · Behavioral Data Pipeline';
+    renderDashboard(el);
+  } else if (STATE.view === 'books' || STATE.view === 'interviews') {
+    document.getElementById('page-title').textContent = STATE.view === 'books' ? 'Stage 0 本地书库自动筛选' : 'Stage 0 本地访谈自动筛选';
+    await renderCatalog(el, STATE.view);
+  } else if (STATE.view === 'run' && STATE.currentRun) {
+    document.getElementById('page-title').textContent = (STATE.currentRun.source?.title || STATE.currentRunId) + ' · Stage 0–8';
+    renderRunDetail(el);
+  }
+}
+
+function renderDashboard(el) {
+  const cs = STATE.overview?.catalog_summary || {};
+  const runs = STATE.overview?.runs || [];
+  el.innerHTML = `
+    <div class="grid-4">
+      <div class="card">
+        <div class="stat-label">本地自传/传记书库</div>
+        <div class="stat-value">${cs.books_total ?? 0}</div>
+        <div class="stat-sub">A级推荐 <strong style="color:var(--green)">${cs.books_recommended ?? 0}</strong> · B级候选 ${cs.books_candidate ?? 0}</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">本地访谈语料库</div>
+        <div class="stat-value">${cs.interviews_total ?? 0}</div>
+        <div class="stat-sub">A级推荐 <strong style="color:var(--green)">${cs.interviews_recommended ?? 0}</strong> · B级候选 ${cs.interviews_candidate ?? 0}</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">已接入 Pipeline 实例</div>
+        <div class="stat-value">${runs.length}</div>
+        <div class="stat-sub">全部通过校验：${runs.filter(r => r.valid).length} / ${runs.length}</div>
+      </div>
+      <div class="card">
+        <div class="stat-label">快捷操作</div>
+        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="primary sm" onclick="openView('books')">筛选自传</button>
+          <button class="primary sm" onclick="openView('interviews')">筛选访谈</button>
+          <button class="sm" onclick="rerunScreen()">重扫本地库</button>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 12px;font-size:15px;">已接入实例各阶段状态总览（Stage 0 → Stage 8）</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>实例</th><th>类型</th><th>S0</th><th>S1 片段</th><th>S2 时间</th><th>S3 事件</th><th>S4A 画像</th><th>S4B 标签</th><th>S5 样本</th><th>S6 质检</th><th>S8 导出</th><th>核心18维填充</th><th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${runs.map(r => {
+            const st = r.stage_status || {};
+            const cell = k => st[k]?.present ? `<span class="badge b-green">${st[k].count}</span>` : `<span class="badge b-gray">-</span>`;
+            const fill = r.profile_fill_stats || {};
+            return `<tr>
+              <td><strong>${esc(r.title)}</strong><br/><span style="font-size:11px;color:var(--muted)">${esc(r.run_id)}</span></td>
+              <td><span class="badge ${r.source_type==='interview'?'b-purple':'b-blue'}">${esc(r.source_type)}</span></td>
+              <td>${cell('stage_0')}</td><td>${cell('stage_1')}</td><td>${cell('stage_2_mentions')}</td>
+              <td>${cell('stage_3')}</td><td>${cell('stage_4a')}</td><td>${cell('stage_4b')}</td>
+              <td>${cell('stage_5')}</td><td>${cell('stage_6')}</td><td>${cell('stage_8_samples')}</td>
+              <td>${fill.profile_count ? `${fill.tier1_avg_filled}/${fill.tier1_total_fields} (${Math.round(fill.tier1_avg_rate*100)}%)` : '-'}</td>
+              <td><button class="sm primary" onclick="loadRun('${esc(r.run_id)}')">进入查看</button></td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function rerunScreen() {
+  setStatus('正在重新扫描 ~/datasets/ ...');
+  await api('/api/screen', { method: 'POST' });
+  await refreshAll();
+}
+
+async function renderCatalog(el, type) {
+  const { tier, q } = STATE.catalogFilter;
+  const data = await api(`/api/catalog?type=${type}&tier=${encodeURIComponent(tier)}&q=${encodeURIComponent(q)}&limit=100`);
+  const items = data.items || [];
+  const isBook = type === 'books';
+  el.innerHTML = `
+    <div class="card">
+      <div class="toolbar">
+        <input type="text" id="cat-q" placeholder="搜索书名、作者、受访者或 ID..." value="${esc(q)}" style="width:280px;"
+          onkeydown="if(event.key==='Enter'){STATE.catalogFilter.q=this.value;renderMain();}" />
+        <select onchange="STATE.catalogFilter.tier=this.value;renderMain();">
+          <option value="A_recommended" ${tier==='A_recommended'?'selected':''}>A级推荐（优先试点）</option>
+          <option value="B_candidate" ${tier==='B_candidate'?'selected':''}>B级候选</option>
+          <option value="C_exclude" ${tier==='C_exclude'?'selected':''}>C级排除</option>
+          <option value="all" ${tier==='all'?'selected':''}>全部等级</option>
+        </select>
+        <button class="primary" onclick="STATE.catalogFilter.q=document.getElementById('cat-q').value;renderMain();">查询</button>
+        <span style="font-size:12px;color:var(--muted);">匹配 ${data.total} 条（显示前 ${items.length} 条）</span>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>综合分</th>
+            <th>${isBook ? '书名 / 作者' : '访谈标题 / 核心受访者'}</th>
+            <th>来源库</th>
+            <th>${isBook ? '字数 / 章节' : '受访者词数 / 轮次'}</th>
+            <th>${isBook ? '第一人称占比' : '嘉宾数'}</th>
+            <th>决策密度(/万词)</th>
+            <th>筛选依据</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${items.map(it => {
+            const tierBadge = it.tier === 'A_recommended' ? 'b-green' : (it.tier === 'B_candidate' ? 'b-amber' : 'b-red');
+            return `<tr>
+              <td><span class="badge ${tierBadge}">${it.score}</span></td>
+              <td><strong>${esc(it.title)}</strong><br/><span style="font-size:12px;color:var(--muted)">${esc(isBook ? it.author : it.subject_name)}</span></td>
+              <td><span class="badge b-gray">${esc(it.collection)}</span></td>
+              <td>${isBook ? `${it.word_count.toLocaleString()}词 / ${it.chapter_count}章` : `${it.subject_word_count.toLocaleString()}词 / ${it.subject_turns}轮`}</td>
+              <td>${isBook ? Math.round(it.first_person_ratio * 100) + '%' : it.guest_count}</td>
+              <td>${it.decision_per_10k}</td>
+              <td>${(it.reasons || []).map(r => `<span class="badge b-blue" style="margin:1px;">${esc(r)}</span>`).join(' ')}</td>
+              <td>
+                ${it.ingested
+                  ? `<button class="sm" onclick="loadRun('${esc(it.item_id)}')">查看已接入</button>`
+                  : `<button class="sm primary" onclick="ingestItem('${esc(it.item_id)}')">接入 Stage 0–1</button>`}
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+async function ingestItem(itemId) {
+  setStatus('正在执行 Stage 0–1 清洗切分：' + itemId + '...');
+  try {
+    await api('/api/ingest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_id: itemId }),
+    });
+    STATE.overview = await api('/api/overview');
+    await loadRun(itemId);
+  } catch (e) {
+    alert('接入失败: ' + e.message);
+  } finally {
+    setStatus('');
+  }
+}
+
+function renderRunDetail(el) {
+  const d = STATE.currentRun;
+  const st = d.validation?.stage_status || {};
+  const tabs = [
+    { id: 'stage_1', label: 'Stage 0–1', name: '来源与原文片段', cnt: `${d.segments_total} 段`, ok: st.stage_1?.present },
+    { id: 'stage_2', label: 'Stage 2', name: '时间线与阶段', cnt: `${d.mentions.length} 锚点 / ${d.life_stages.length} 阶段`, ok: st.stage_2_mentions?.present },
+    { id: 'stage_3', label: 'Stage 3', name: '决策事件拆解', cnt: `${d.events.length} 事件`, ok: st.stage_3?.present },
+    { id: 'stage_4a', label: 'Stage 4A', name: '时序画像演变', cnt: `${d.profiles.length} 快照`, ok: st.stage_4a?.present },
+    { id: 'stage_5', label: 'Stage 4B & 5', name: '标签与训练样本', cnt: `${d.samples.length} 样本`, ok: st.stage_5?.present },
+    { id: 'stage_6', label: 'Stage 6', name: '质检与防泄漏', cnt: `${d.qc.length} 审核`, ok: st.stage_6?.present },
+    { id: 'stage_8', label: 'Stage 8', name: '总览与格式导出', cnt: `${d.training_samples.length} 可训`, ok: st.stage_8_samples?.present },
+  ];
+
+  const stepperHtml = `<div class="stepper">${tabs.map(t => `
+    <div class="step-tab ${STATE.currentStageTab===t.id?'active':''}" onclick="STATE.currentStageTab='${t.id}';renderRunDetail(document.getElementById('content'));">
+      <div class="s-top"><span>${t.label}</span><span>${t.ok ? '✓' : '○'}</span></div>
+      <div class="s-name">${t.name}</div>
+      <div class="s-cnt">${t.cnt}</div>
+    </div>`).join('')}</div>`;
+
+  let bodyHtml = '';
+  if (STATE.currentStageTab === 'stage_1') bodyHtml = viewStage1(d);
+  else if (STATE.currentStageTab === 'stage_2') bodyHtml = viewStage2(d);
+  else if (STATE.currentStageTab === 'stage_3') bodyHtml = viewStage3(d);
+  else if (STATE.currentStageTab === 'stage_4a') bodyHtml = viewStage4A(d);
+  else if (STATE.currentStageTab === 'stage_5') bodyHtml = viewStage5(d);
+  else if (STATE.currentStageTab === 'stage_6') bodyHtml = viewStage6(d);
+  else if (STATE.currentStageTab === 'stage_8') bodyHtml = viewStage8(d);
+
+  el.innerHTML = stepperHtml + bodyHtml;
+}
+
+function showEvidence(segId, quote) {
+  const seg = (STATE.currentRun?.segments || []).find(s => s.segment_id === segId);
+  document.getElementById('ev-modal-title').textContent = `原文回溯 · ${segId}`;
+  if (!seg) {
+    document.getElementById('ev-modal-body').innerHTML = `<p>未在前 ${STATE.currentRun?.segments?.length} 条片段中找到 ${esc(segId)}</p>`;
+  } else {
+    const safeText = esc(seg.text);
+    const safeQ = esc(quote);
+    const highlighted = safeQ ? safeText.replace(safeQ, `<mark>${safeQ}</mark>`) : safeText;
+    document.getElementById('ev-modal-body').innerHTML = `
+      <div style="margin-bottom:8px;font-size:12px;color:var(--muted);">
+        章节/位置：<strong>${esc(seg.chapter)}</strong> · 第 ${seg.paragraph} 段 · 字符偏移 [${seg.char_start}, ${seg.char_end})
+        ${seg.speaker_name ? ` · 发言人：<strong>${esc(seg.speaker_name)}</strong> (${esc(seg.speaker_role)})` : ''}
+      </div>
+      <div style="line-height:1.8;font-size:14px;background:#f8fafc;padding:14px;border-radius:8px;border:1px solid var(--border);">${highlighted}</div>
+    `;
+  }
+  document.getElementById('ev-modal').classList.add('open');
+}
+
+function closeModal() { document.getElementById('ev-modal').classList.remove('open'); }
+
+function renderEvidencePills(evList) {
+  if (!evList || !evList.length) return '<span style="font-size:12px;color:var(--muted)">无引文</span>';
+  return evList.map(ev =>
+    `<span class="ev-pill" onclick="showEvidence('${esc(ev.segment_id)}','${esc(ev.quote).replace(/'/g,"\\'")}')">📎 ${esc(ev.segment_id)}: “${esc(ev.quote)}”</span>`
+  ).join('');
+}
+
+function viewStage1(d) {
+  const src = d.source || {};
+  const segs = d.segments || [];
+  return `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;">
+        <div>
+          <strong>00_source.json</strong> · 传主 <code>${esc(src.subject?.person_id)}</code> (${esc(src.subject?.display_name)}) · 类型 <span class="badge b-blue">${esc(src.source?.type)}</span> · 授权 <span class="badge b-green">${esc(src.permission?.status)}</span> (${esc(src.permission?.reference)})
+        </div>
+        <div style="font-size:12px;color:var(--muted);">共 ${d.segments_total} 个片段（当前展示前 ${segs.length} 条）</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="toolbar">
+        <input type="text" placeholder="在当前片段中搜索关键词..." style="width:300px;" oninput="filterSegments(this.value)" />
+      </div>
+      <div id="seg-list">
+        ${segs.map(s => `
+          <div class="seg-card" data-text="${esc(s.text.toLowerCase())}">
+            <div style="display:flex;justify-content:space-between;margin-bottom:5px;font-size:12px;color:var(--muted);">
+              <div>
+                <strong>${esc(s.segment_id)}</strong> · ${esc(s.chapter || 'Body')} #${s.paragraph}
+                ${s.speaker_name ? ` · <span class="badge ${s.speaker_role==='subject'?'b-green':'b-gray'}">${esc(s.speaker_name)} (${esc(s.speaker_role)})</span>` : ''}
+              </div>
+              <code>[${s.char_start}, ${s.char_end})</code>
+            </div>
+            <div style="line-height:1.65;">${esc(s.text)}</div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function filterSegments(q) {
+  const kw = q.trim().toLowerCase();
+  document.querySelectorAll('#seg-list .seg-card').forEach(el => {
+    el.style.display = (!kw || el.dataset.text.includes(kw)) ? '' : 'none';
+  });
+}
+
+function viewStage2(d) {
+  if (!d.mentions.length && !d.life_stages.length) {
+    return `<div class="card"><p style="color:var(--muted)">尚未运行 Stage 2（时间线重建）。Phase 2 接入大模型 API 后将在此可视化人生阶段与时间锚点。</p></div>`;
+  }
+  return `
+    <div class="card">
+      <h3 style="margin:0 0 12px;font-size:15px;">人生阶段（02_life_stages.jsonl）</h3>
+      <div style="display:flex;gap:12px;flex-wrap:wrap;">
+        ${d.life_stages.map(ls => `
+          <div style="flex:1;min-width:240px;border:1px solid #bfdbfe;background:var(--primary-soft);border-radius:10px;padding:12px;">
+            <div style="display:flex;justify-content:space-between;">
+              <strong>${esc(ls.stage_id)} · ${esc(ls.name)}</strong>
+              <span class="badge b-blue">${ls.age_range?.min ?? '?'} ~ ${ls.age_range?.max ?? '今'} 岁</span>
+            </div>
+            <div style="font-size:12px;color:var(--muted);margin:6px 0;">起止锚点：${esc(ls.start_time_id)} → ${esc(ls.end_time_id || '持续中')}</div>
+            <div>${renderEvidencePills(ls.evidence)}</div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 12px;font-size:15px;">时间锚点序列（02_temporal_mentions.jsonl）</h3>
+      <table>
+        <thead><tr><th>time_id</th><th>发生时间</th><th>年龄</th><th>来源类型</th><th>先于</th><th>原文证据（点击回溯）</th></tr></thead>
+        <tbody>
+          ${d.mentions.map(m => `<tr>
+            <td><strong>${esc(m.time_id)}</strong></td>
+            <td>${esc(m.event_time?.start)} ~ ${esc(m.event_time?.end)} <span class="badge b-gray">${esc(m.event_time?.precision)}</span></td>
+            <td>${m.age ? `${m.age.min}岁 (${esc(m.age.basis)})` : 'null'}</td>
+            <td><span class="badge b-blue">${esc(m.time_source)}</span></td>
+            <td>${(m.relative_before || []).join(', ') || '-'}</td>
+            <td>${renderEvidencePills(m.evidence)}</td>
+          </tr>`).join('')}
+        </tbody>
+      </table>
+    </div>
+  `;
+}
+
+function viewStage3(d) {
+  if (!d.events.length) {
+    return `<div class="card"><p style="color:var(--muted)">尚未运行 Stage 3（决策事件拆解）。</p></div>`;
+  }
+  return d.events.map(ev => `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+        <div>
+          <strong>${esc(ev.event_id)}</strong>
+          <span class="badge ${ev.event_type==='decision'?'b-blue':'b-gray'}">${esc(ev.event_type)}</span>
+          <span class="badge b-purple">${esc(ev.time_id)} / ${esc(ev.stage_id)}</span>
+          ${(ev.behavior_categories || []).map(c => `<span class="badge b-amber">${esc(c)}</span>`).join(' ')}
+        </div>
+        <span style="font-size:12px;color:var(--muted);">场景：${esc(ev.domain)}</span>
+      </div>
+      <div class="grid-3">
+        <div class="col-pre">
+          <div style="font-weight:700;color:var(--green);margin-bottom:6px;">🟢 决策前输入（pre_decision）</div>
+          <div><strong>情境：</strong>${esc(ev.pre_decision?.situation)}</div>
+          <div style="margin-top:6px;font-size:12px;"><strong>外部环境：</strong>${esc(JSON.stringify(ev.pre_decision?.context || {}))}</div>
+          <div style="margin-top:4px;font-size:12px;"><strong>约束：</strong>${esc(JSON.stringify(ev.pre_decision?.constraints || {}))}</div>
+          <div style="margin-top:4px;font-size:12px;"><strong>心理状态：</strong>${esc(JSON.stringify(ev.pre_decision?.internal_state || {}))}</div>
+          <div style="margin-top:4px;font-size:12px;"><strong>当时认知：</strong>${esc(ev.pre_decision?.perception || 'null')}</div>
+          <div style="margin-top:8px;">${renderEvidencePills(ev.pre_decision?.evidence)}</div>
+        </div>
+        <div class="col-dec">
+          <div style="font-weight:700;color:var(--primary);margin-bottom:6px;">🔵 实际决策标签（decision）</div>
+          ${ev.decision ? `
+            <div><strong>行动：</strong>${esc(ev.decision.action)}</div>
+            <div style="margin-top:4px;"><strong>选中项：</strong><code>${esc(ev.decision.chosen_option_id || 'null')}</code></div>
+            <div style="margin-top:4px;"><strong>自述动机：</strong>${esc((ev.decision.reported_motivations || []).join('；') || '无')}</div>
+            <div style="margin-top:8px;">${renderEvidencePills(ev.decision.evidence)}</div>
+          ` : '<div style="color:var(--muted)">普通经历事件（无监督标签）</div>'}
+        </div>
+        <div class="col-post">
+          <div style="font-weight:700;color:#475569;margin-bottom:6px;">⛔ 事后结果隔离区（严禁入参）</div>
+          ${ev.post_decision ? `
+            <div><strong>结果：</strong>${esc(ev.post_decision.outcome || 'null')}</div>
+            <div style="margin-top:4px;"><strong>事后反思：</strong>${esc(ev.post_decision.reflection || 'null')}</div>
+            <div style="margin-top:8px;">${renderEvidencePills(ev.post_decision.evidence)}</div>
+          ` : '<div style="color:var(--muted)">无事后记录</div>'}
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+function viewStage4A(d) {
+  if (!d.profiles.length) {
+    return `<div class="card"><p style="color:var(--muted)">尚未运行 Stage 4A（时序画像构建）。</p></div>`;
+  }
+  const fill = d.validation?.profile_fill_stats || {};
+  return `
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px;">核心 18 维填充率监控（对齐论文 ~20 维甜点区）</h3>
+      <div style="margin-bottom:10px;font-size:13px;">平均填充：<strong>${fill.tier1_avg_filled} / ${fill.tier1_total_fields}</strong>（${Math.round((fill.tier1_avg_rate||0)*100)}%）</div>
+      <div class="grid-3">
+        ${(fill.field_rates || []).map(f => `
+          <div style="padding:6px 8px;border:1px solid var(--border);border-radius:7px;">
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+              <span>${esc(f.label)}</span>
+              <strong>${Math.round(f.rate*100)}%</strong>
+            </div>
+            <div class="bar-bg"><div class="bar-fill" style="width:${Math.round(f.rate*100)}%;background:${f.rate>0?'var(--green)':'#cbd5e1'}"></div></div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+    <div class="grid-2">
+      ${d.profiles.map(p => `
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+            <strong>${esc(p.profile_id)}</strong>
+            <span class="badge b-blue">${p.age?.min}岁 · 截点前：${esc(p.cutoff?.target_event_id || p.cutoff?.time_id)}</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">纳入历史事件：<code>${esc((p.history_event_ids || []).join(', '))}</code></div>
+          ${(p.changes && p.changes.length) ? `
+            <div style="background:var(--amber-soft);border:1px solid #fde68a;border-radius:8px;padding:10px;margin-bottom:10px;">
+              <strong style="font-size:12px;color:var(--amber);">⚡ 相比上一快照的变化（changes）</strong>
+              ${p.changes.map(c => `<div style="font-size:12px;margin-top:4px;"><code>${esc(c.field)}</code>: ${esc(JSON.stringify(c.from))} → <strong>${esc(JSON.stringify(c.to))}</strong></div>`).join('')}
+            </div>` : ''}
+          <div style="font-size:12px;"><strong>已填充属性证据：</strong></div>
+          ${['identity_attributes','long_term_dispositions','life_stage_attributes','situational_states'].flatMap(l => p.layers?.[l] || []).map(item => `
+            <div style="margin-top:6px;padding:7px;background:#f8fafc;border-radius:6px;border:1px solid var(--border);font-size:12px;">
+              <code>${esc(item.key)}</code> = <strong>${esc(JSON.stringify(item.value))}</strong>
+              <span class="badge b-green">${esc(item.confidence)}</span>
+              <div style="margin-top:4px;">${renderEvidencePills(item.evidence)}</div>
+            </div>
+          `).join('')}
+        </div>
+      `).join('')}
+    </div>
+  `;
+}
+
+function viewStage5(d) {
+  if (!d.samples.length) {
+    return `<div class="card"><p style="color:var(--muted)">尚未运行 Stage 4B & 5（标签提取与样本组装）。</p></div>`;
+  }
+  return d.samples.map(s => `
+    <div class="card">
+      <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
+        <div><strong>${esc(s.sample_id)}</strong> · <span class="badge b-blue">${esc(s.task)}</span> · 组 <code>${esc(s.metadata?.group_id)}</code></div>
+        <span style="font-size:12px;color:var(--muted);">画像：${esc(s.metadata?.profile_id)}</span>
+      </div>
+      <div class="grid-2">
+        <div>
+          <strong style="font-size:12px;color:var(--muted);">模型输入（input）</strong>
+          <pre>${esc(JSON.stringify(s.input, null, 2))}</pre>
+        </div>
+        <div>
+          <strong style="font-size:12px;color:var(--green);">标准答案（output）</strong>
+          <pre style="background:#052e16;color:#bbf7d0;">${esc(JSON.stringify(s.output, null, 2))}</pre>
+          <strong style="font-size:12px;color:var(--muted);display:block;margin-top:10px;">审计元数据（metadata，不入模）</strong>
+          <pre>${esc(JSON.stringify(s.metadata, null, 2))}</pre>
+        </div>
+      </div>
+    </div>
+  `).join('');
+}
+
+function viewStage6(d) {
+  const val = d.validation || {};
+  const qcMap = Object.fromEntries((d.qc || []).map(q => [q.sample_id, q]));
+  return `
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:15px;">自动 Schema & 跨文件引文/防泄漏校验</h3>
+      <div>${val.valid ? '<span class="badge b-green">✓ 全部自动校验通过（0 错误）</span>' : `<span class="badge b-red">⚠ 发现 ${val.total_errors} 处问题</span>`}</div>
+      ${(val.issues || []).length ? `<pre>${esc(JSON.stringify(val.issues, null, 2))}</pre>` : ''}
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 10px;font-size:15px;">样本人工复核工作台（写回 06_qc.jsonl 并自动同步 08_training_samples.jsonl）</h3>
+      ${!d.samples.length ? '<p style="color:var(--muted)">暂无候选样本</p>' : `
+        <table>
+          <thead><tr><th>sample_id</th><th>任务</th><th>当前状态</th><th>审核人</th><th>人工操作</th></tr></thead>
+          <tbody>
+            ${d.samples.map(s => {
+              const q = qcMap[s.sample_id] || { status: 'needs_review', reviewer_id: null };
+              const b = q.status === 'pass' ? 'b-green' : (q.status === 'reject' ? 'b-red' : 'b-amber');
+              return `<tr>
+                <td><strong>${esc(s.sample_id)}</strong></td>
+                <td><span class="badge b-blue">${esc(s.task)}</span></td>
+                <td><span class="badge ${b}">${esc(q.status)}</span></td>
+                <td>${esc(q.reviewer_id || '-')}</td>
+                <td style="display:flex;gap:6px;">
+                  <button class="sm pass" onclick="setQc('${esc(s.sample_id)}','pass')">✓ 通过</button>
+                  <button class="sm" onclick="setQc('${esc(s.sample_id)}','needs_review')">待复核</button>
+                  <button class="sm reject" onclick="setQc('${esc(s.sample_id)}','reject')">✕ 驳回</button>
+                </td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`}
+    </div>
+  `;
+}
+
+async function setQc(sampleId, status) {
+  await api(`/api/runs/${encodeURIComponent(STATE.currentRunId)}/qc`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ sample_id: sampleId, status, issues: [], reviewer_id: 'human_ui' }),
+  });
+  await loadRun(STATE.currentRunId);
+}
+
+function viewStage8(d) {
+  return `
+    <div class="card">
+      <div class="toolbar">
+        <strong>Stage 8 训练格式导出器（Prompt Formatter）：</strong>
+        <select onchange="STATE.exportFormat=this.value;loadExportPreview();">
+          <option value="raw" ${STATE.exportFormat==='raw'?'selected':''}>原版 08_training_samples.jsonl</option>
+          <option value="messages" ${STATE.exportFormat==='messages'?'selected':''}>对话微调格式（messages）</option>
+          <option value="paper_prompt" ${STATE.exportFormat==='paper_prompt'?'selected':''}>论文风格（prompt / completion）</option>
+        </select>
+        <button class="primary sm" onclick="loadExportPreview()">预览导出格式</button>
+      </div>
+      <div id="export-preview">
+        ${STATE.exportData ? `<pre>${esc(JSON.stringify(STATE.exportData.items.slice(0, 2), null, 2))}</pre>` : '<span style="font-size:12px;color:var(--muted);">点击“预览导出格式”查看前 2 条转换结果</span>'}
+      </div>
+    </div>
+    <div class="card">
+      <h3 style="margin:0 0 8px;font-size:15px;">单人总览（08_person_summary.json）</h3>
+      <pre>${esc(JSON.stringify(d.summary || {}, null, 2))}</pre>
+    </div>
+  `;
+}
+
+async function loadExportPreview() {
+  STATE.exportData = await api(`/api/runs/${encodeURIComponent(STATE.currentRunId)}/export?format=${STATE.exportFormat}`);
+  renderRunDetail(document.getElementById('content'));
+}
+
+refreshAll();
+</script>
+</body>
+</html>

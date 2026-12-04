@@ -1,0 +1,464 @@
+"""Zero-cost Stage 0 screening for local autobiographies and interviews."""
+
+from __future__ import annotations
+
+import csv
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+DEFAULT_DATASETS_ROOT = Path("/Users/liudongqi/datasets")
+
+_FIRST_PERSON_RE = re.compile(r"\b(I|my|me|myself)\b")
+_THIRD_PERSON_RE = re.compile(r"\b(he|his|him|himself|she|her|herself)\b", re.I)
+_YEAR_AGE_RE = re.compile(
+    r"\b(1[6-9]\d{2}|20[0-2]\d)\b|\b(at the age of|when I was \d+|\d+ years old|in my \w+ year)\b",
+    re.I,
+)
+_DECISION_RE = re.compile(
+    r"\b(I decided|I refused|I chose|I resolved|I determined|I accepted|I declined|"
+    r"I resigned|I left|I agreed|I insisted|I regretted|I realized|because I|my reason)\b",
+    re.I,
+)
+_CHAPTER_RE = re.compile(
+    r"(?m)^\s*(CHAPTER|Chapter|BOOK|PART)\s+([IVXLCDM]+|\d+)\b"
+)
+_PG_START_RE = re.compile(r"\*\*\*\s*START OF (THE|THIS) PROJECT GUTENBERG EBOOK.*?\*\*\*", re.I | re.S)
+_PG_END_RE = re.compile(r"\*\*\*\s*END OF (THE|THIS) PROJECT GUTENBERG EBOOK.*", re.I | re.S)
+
+_BIO_EXCLUDE_TITLE_RE = re.compile(
+    r"\b(a biography of|life of|the life of|letters of|correspondence|speeches|poems|works of)\b",
+    re.I,
+)
+_AUTO_INCLUDE_TITLE_RE = re.compile(
+    r"\b(autobiography|my life|personal memoirs|reminiscences|story of my life|about myself|as i remember|diary|confessions)\b",
+    re.I,
+)
+
+_CHANGELOG_HOSTS = {
+    "adam stacoviak",
+    "jerod santo",
+    "andrew thorp",
+    "wynn netherland",
+    "gerhard lazu",
+    "nick nisi",
+    "kevin ball",
+    "amelia wattenberger",
+    "chris benson",
+    "daniel whitenack",
+    "break",
+    "sponsor",
+    "ad",
+    "mat ryer",
+    "johnny boursiquot",
+    "angelica hill",
+    "kris brandow",
+    "ian lopshire",
+}
+_CHANGELOG_SPEAKER_RE = re.compile(r"(?m)^\*\*([^*\n]{1,60}?):\*\*\s*")
+
+
+def strip_gutenberg_boilerplate(text: str) -> str:
+    m_start = _PG_START_RE.search(text)
+    if m_start:
+        text = text[m_start.end() :]
+    m_end = _PG_END_RE.search(text)
+    if m_end:
+        text = text[: m_end.start()]
+    return text.strip()
+
+
+def _score_book_text(
+    item_id: str,
+    title: str,
+    author: str,
+    language: str,
+    collection: str,
+    file_path: Path,
+    license_note: str,
+) -> dict[str, Any]:
+    raw = file_path.read_text(encoding="utf-8", errors="ignore")
+    clean = strip_gutenberg_boilerplate(raw)
+    words_total = len(clean.split())
+
+    # Sample up to 120k chars from middle/body to stay fast and avoid prefaces
+    start_idx = min(len(clean) // 10, 8000)
+    sample = clean[start_idx : start_idx + 120_000]
+    sample_words = max(len(sample.split()), 1)
+
+    fp_count = len(_FIRST_PERSON_RE.findall(sample))
+    tp_count = len(_THIRD_PERSON_RE.findall(sample))
+    fp_ratio = fp_count / max(fp_count + tp_count, 1)
+
+    year_age_hits = len(_YEAR_AGE_RE.findall(sample))
+    year_age_per_10k = year_age_hits * 10_000.0 / sample_words
+
+    decision_hits = len(_DECISION_RE.findall(sample))
+    decision_per_10k = decision_hits * 10_000.0 / sample_words
+
+    chapter_count = len(_CHAPTER_RE.findall(clean))
+
+    reasons: list[str] = []
+    score = 0.0
+
+    # Language check
+    is_en = language.lower().startswith("en")
+    if not is_en:
+        reasons.append(f"非英文({language})")
+
+    # Title signals
+    title_bio_exclude = bool(_BIO_EXCLUDE_TITLE_RE.search(title))
+    title_auto_include = bool(_AUTO_INCLUDE_TITLE_RE.search(title))
+    if title_auto_include:
+        score += 18
+        reasons.append("书名明确自传/回忆录")
+    if title_bio_exclude and not title_auto_include:
+        score -= 25
+        reasons.append("疑似第三人称传记或书信集")
+
+    # First-person ratio (up to 35 pts)
+    if is_en:
+        if fp_ratio >= 0.55:
+            score += 35
+            reasons.append(f"第一人称占比高({fp_ratio:.0%})")
+        elif fp_ratio >= 0.40:
+            score += 20
+            reasons.append(f"第一人称占比中({fp_ratio:.0%})")
+        else:
+            score -= 20
+            reasons.append(f"第一人称偏低({fp_ratio:.0%})")
+
+    # Timeline anchor density (up to 20 pts)
+    if year_age_per_10k >= 25:
+        score += 20
+        reasons.append("时间锚点丰富")
+    elif year_age_per_10k >= 10:
+        score += 12
+    else:
+        reasons.append("时间锚点较少")
+
+    # Decision density (up to 20 pts)
+    if decision_per_10k >= 12:
+        score += 20
+        reasons.append("决策/行动叙述密集")
+    elif decision_per_10k >= 5:
+        score += 12
+    else:
+        reasons.append("决策叙述偏少")
+
+    # Length & chapter structure (up to 15 pts)
+    if 15_000 <= words_total <= 150_000:
+        score += 10
+    elif words_total < 5_000:
+        score -= 15
+        reasons.append("篇幅过短")
+    if chapter_count >= 5:
+        score += 5
+        reasons.append(f"章节清晰({chapter_count}章)")
+
+    score = max(0.0, min(100.0, round(score, 1)))
+    if score >= 75 and fp_ratio >= 0.50 and not (title_bio_exclude and not title_auto_include):
+        tier = "A_recommended"
+    elif score >= 45 and fp_ratio >= 0.35:
+        tier = "B_candidate"
+    else:
+        tier = "C_exclude"
+
+    return {
+        "item_id": item_id,
+        "source_type": "autobiography",
+        "collection": collection,
+        "title": title,
+        "author": author,
+        "language": language,
+        "license": license_note,
+        "file_path": str(file_path),
+        "word_count": words_total,
+        "chapter_count": chapter_count,
+        "first_person_ratio": round(fp_ratio, 4),
+        "year_age_per_10k": round(year_age_per_10k, 2),
+        "decision_per_10k": round(decision_per_10k, 2),
+        "score": score,
+        "tier": tier,
+        "reasons": reasons,
+    }
+
+
+def screen_all_books(datasets_root: Path = DEFAULT_DATASETS_ROOT) -> list[dict[str, Any]]:
+    """Screen all books in bettergutenberg_autobiography_txt and gutenberg_bio."""
+    results: list[dict[str, Any]] = []
+
+    # 1. bettergutenberg_autobiography_txt
+    bg_dir = datasets_root / "bettergutenberg_autobiography_txt"
+    if bg_dir.exists():
+        for txt in sorted(bg_dir.glob("*.txt")):
+            stem = txt.stem
+            if " — " in stem:
+                title, author = stem.split(" — ", 1)
+            else:
+                title, author = stem, "Unknown"
+            item_id = f"bg_{re.sub(r'[^a-z0-9]+', '_', stem.lower()).strip('_')[:48]}"
+            results.append(
+                _score_book_text(
+                    item_id=item_id,
+                    title=title.strip(),
+                    author=author.strip(),
+                    language="en",
+                    collection="bettergutenberg_autobiography_txt",
+                    file_path=txt,
+                    license_note="Public Domain / Internal Research",
+                )
+            )
+
+    # 2. gutenberg_bio
+    gb_meta = datasets_root / "gutenberg_bio" / "metadata.csv"
+    gb_books = datasets_root / "gutenberg_bio" / "books"
+    if gb_meta.exists() and gb_books.exists():
+        with gb_meta.open("r", encoding="utf-8", errors="ignore") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                tid = (row.get("Text#") or "").strip()
+                if not tid:
+                    continue
+                txt = gb_books / f"{tid}.txt"
+                if not txt.exists():
+                    continue
+                results.append(
+                    _score_book_text(
+                        item_id=f"pg_{tid}",
+                        title=(row.get("Title") or tid).strip().replace("\n", " "),
+                        author=(row.get("Authors") or "Unknown").strip().replace("\n", " "),
+                        language=(row.get("Language") or "en").strip(),
+                        collection="gutenberg_bio",
+                        file_path=txt,
+                        license_note="Public Domain (USA)",
+                    )
+                )
+
+    results.sort(key=lambda x: (-x["score"], -x["decision_per_10k"], x["title"]))
+    return results
+
+
+def _parse_changelog_turns(text: str) -> list[tuple[str, str]]:
+    matches = list(_CHANGELOG_SPEAKER_RE.finditer(text))
+    turns: list[tuple[str, str]] = []
+    for idx, m in enumerate(matches):
+        speaker = m.group(1).strip()
+        start = m.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        body = " ".join(text[start:end].split())
+        if body:
+            turns.append((speaker, body))
+    return turns
+
+
+def screen_all_interviews(datasets_root: Path = DEFAULT_DATASETS_ROOT) -> list[dict[str, Any]]:
+    """Screen interviews in changelog_interviews_en and convokit_news_interview_en."""
+    results: list[dict[str, Any]] = []
+
+    # 1. Changelog podcast interviews
+    cl_dir = datasets_root / "changelog_interviews_en"
+    if cl_dir.exists():
+        for txt in sorted(cl_dir.glob("*/*_transcript.txt")):
+            year = txt.parent.name
+            title = txt.stem.replace("_transcript", "").strip()
+            raw = txt.read_text(encoding="utf-8", errors="ignore")
+            turns = _parse_changelog_turns(raw)
+            if not turns:
+                continue
+            guest_words: dict[str, int] = defaultdict(int)
+            guest_turns: dict[str, int] = defaultdict(int)
+            guest_texts: dict[str, list[str]] = defaultdict(list)
+            for spk, body in turns:
+                if spk.lower() in _CHANGELOG_HOSTS:
+                    continue
+                wc = len(body.split())
+                guest_words[spk] += wc
+                guest_turns[spk] += 1
+                guest_texts[spk].append(body)
+
+            if not guest_words:
+                continue
+            main_guest = max(guest_words, key=lambda k: guest_words[k])
+            subj_words = guest_words[main_guest]
+            subj_turns = guest_turns[main_guest]
+            subj_blob = " ".join(guest_texts[main_guest])
+            dec_hits = len(_DECISION_RE.findall(subj_blob))
+            dec_per_10k = dec_hits * 10_000.0 / max(subj_words, 1)
+            ya_hits = len(_YEAR_AGE_RE.findall(subj_blob))
+            ya_per_10k = ya_hits * 10_000.0 / max(subj_words, 1)
+
+            score = 0.0
+            reasons: list[str] = []
+            if subj_words >= 3000:
+                score += 35
+                reasons.append(f"受访者发言充分({subj_words}词)")
+            elif subj_words >= 1500:
+                score += 22
+            else:
+                reasons.append("发言偏短")
+            if subj_turns >= 25:
+                score += 20
+                reasons.append(f"多轮深度问答({subj_turns}轮)")
+            elif subj_turns >= 10:
+                score += 10
+            if dec_per_10k >= 10:
+                score += 25
+                reasons.append("决策/动机表达密集")
+            elif dec_per_10k >= 4:
+                score += 15
+            if len(guest_words) == 1:
+                score += 20
+                reasons.append("单一核心受访者")
+            elif len(guest_words) <= 2:
+                score += 10
+
+            score = max(0.0, min(100.0, round(score, 1)))
+            tier = "A_recommended" if score >= 75 else ("B_candidate" if score >= 45 else "C_exclude")
+            slug = re.sub(r"[^a-z0-9]+", "_", f"{year}_{title}".lower()).strip("_")[:56]
+            results.append(
+                {
+                    "item_id": f"cl_{slug}",
+                    "source_type": "interview",
+                    "collection": "changelog_interviews_en",
+                    "title": f"[{year}] {title}",
+                    "subject_name": main_guest,
+                    "guest_count": len(guest_words),
+                    "language": "en",
+                    "license": "MIT",
+                    "file_path": str(txt),
+                    "total_turns": len(turns),
+                    "subject_turns": subj_turns,
+                    "subject_word_count": subj_words,
+                    "year_age_per_10k": round(ya_per_10k, 2),
+                    "decision_per_10k": round(dec_per_10k, 2),
+                    "score": score,
+                    "tier": tier,
+                    "reasons": reasons,
+                }
+            )
+
+    # 2. ConvoKit NewsInterview
+    ck_file = datasets_root / "convokit_news_interview_en" / "utterances.jsonl"
+    if ck_file.exists():
+        convs: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        with ck_file.open("r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                u = json.loads(line)
+                convs[u["conversation_id"]].append(u)
+        for cid, utts in convs.items():
+            utts.sort(key=lambda x: (x.get("meta") or {}).get("turn_order", 0))
+            guest_words = defaultdict(int)
+            guest_turns = defaultdict(int)
+            guest_texts = defaultdict(list)
+            program = ""
+            date = ""
+            for u in utts:
+                spk = u.get("speaker") or "UNKNOWN"
+                meta = u.get("meta") or {}
+                if not program:
+                    program = meta.get("program") or ""
+                    date = meta.get("date") or ""
+                if spk.upper().endswith("_HOST") or spk.upper() == "HOST":
+                    continue
+                txt = u.get("text") or ""
+                guest_words[spk] += len(txt.split())
+                guest_turns[spk] += 1
+                guest_texts[spk].append(txt)
+            if not guest_words:
+                continue
+            main_guest = max(guest_words, key=lambda k: guest_words[k])
+            subj_words = guest_words[main_guest]
+            subj_turns = guest_turns[main_guest]
+            subj_blob = " ".join(guest_texts[main_guest])
+            dec_per_10k = len(_DECISION_RE.findall(subj_blob)) * 10_000.0 / max(subj_words, 1)
+            ya_per_10k = len(_YEAR_AGE_RE.findall(subj_blob)) * 10_000.0 / max(subj_words, 1)
+
+            score = 0.0
+            reasons = []
+            if subj_words >= 1200:
+                score += 35
+                reasons.append(f"发言较充分({subj_words}词)")
+            elif subj_words >= 600:
+                score += 20
+            else:
+                reasons.append("新闻短访谈")
+            if subj_turns >= 12:
+                score += 20
+            elif subj_turns >= 6:
+                score += 10
+            if dec_per_10k >= 10:
+                score += 25
+                reasons.append("决策/动机表达密集")
+            elif dec_per_10k >= 4:
+                score += 15
+            if len(guest_words) == 1:
+                score += 20
+                reasons.append("单一核心受访者")
+
+            score = max(0.0, min(100.0, round(score, 1)))
+            tier = "A_recommended" if score >= 75 else ("B_candidate" if score >= 45 else "C_exclude")
+            results.append(
+                {
+                    "item_id": f"ck_{cid}",
+                    "source_type": "interview",
+                    "collection": "convokit_news_interview_en",
+                    "title": f"[{date}] {program} - {main_guest}" if date else f"{cid} - {main_guest}",
+                    "subject_name": main_guest,
+                    "guest_count": len(guest_words),
+                    "language": "en",
+                    "license": "CC BY 4.0",
+                    "file_path": str(ck_file),
+                    "conversation_id": cid,
+                    "total_turns": len(utts),
+                    "subject_turns": subj_turns,
+                    "subject_word_count": subj_words,
+                    "year_age_per_10k": round(ya_per_10k, 2),
+                    "decision_per_10k": round(dec_per_10k, 2),
+                    "score": score,
+                    "tier": tier,
+                    "reasons": reasons,
+                }
+            )
+
+    results.sort(key=lambda x: (-x["score"], -x["subject_word_count"], x["title"]))
+    return results
+
+
+def write_screening_catalog(
+    runs_root: Path,
+    datasets_root: Path = DEFAULT_DATASETS_ROOT,
+) -> dict[str, Any]:
+    """Run full book & interview screening and persist JSONL catalogs under runs/_catalog/."""
+    cat_dir = runs_root / "_catalog"
+    cat_dir.mkdir(parents=True, exist_ok=True)
+
+    books = screen_all_books(datasets_root)
+    interviews = screen_all_interviews(datasets_root)
+
+    with (cat_dir / "books_screening.jsonl").open("w", encoding="utf-8") as f:
+        for b in books:
+            f.write(json.dumps(b, ensure_ascii=False) + "\n")
+    with (cat_dir / "interviews_screening.jsonl").open("w", encoding="utf-8") as f:
+        for iv in interviews:
+            f.write(json.dumps(iv, ensure_ascii=False) + "\n")
+
+    summary = {
+        "books_total": len(books),
+        "books_recommended": sum(1 for b in books if b["tier"] == "A_recommended"),
+        "books_candidate": sum(1 for b in books if b["tier"] == "B_candidate"),
+        "books_excluded": sum(1 for b in books if b["tier"] == "C_exclude"),
+        "interviews_total": len(interviews),
+        "interviews_recommended": sum(1 for i in interviews if i["tier"] == "A_recommended"),
+        "interviews_candidate": sum(1 for i in interviews if i["tier"] == "B_candidate"),
+        "interviews_excluded": sum(1 for i in interviews if i["tier"] == "C_exclude"),
+    }
+    (cat_dir / "summary.json").write_text(
+        json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    return summary

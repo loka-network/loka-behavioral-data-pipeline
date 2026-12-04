@@ -1,0 +1,271 @@
+"""Zero-dependency HTTP API & static file server for the Stage 0-8 workbench."""
+
+from __future__ import annotations
+
+import json
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+from src.schemas.constants import STAGE_FILES
+from src.schemas.validators import validate_run_dir
+from src.screener.scanner import DEFAULT_DATASETS_ROOT, write_screening_catalog
+from src.stages.stage0_1 import ingest_item_by_id
+from src.stages.stage8_export import format_samples_for_training
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _read_json(path: Path) -> Any:
+    if not path.exists():
+        return None
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _read_jsonl(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if line:
+                rows.append(json.loads(line))
+    return rows
+
+
+def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8") as f:
+        for r in rows:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+
+
+def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
+    if not runs_root.exists():
+        return []
+    out: list[dict[str, Any]] = []
+    for d in sorted(runs_root.iterdir()):
+        if not d.is_dir() or d.name.startswith("_"):
+            continue
+        src = _read_json(d / STAGE_FILES["stage_0"]) or {}
+        val = validate_run_dir(d)
+        out.append(
+            {
+                "run_id": d.name,
+                "book_id": src.get("book_id", d.name),
+                "title": src.get("title") or src.get("book_id") or d.name,
+                "person_id": (src.get("subject") or {}).get("person_id"),
+                "display_name": (src.get("subject") or {}).get("display_name"),
+                "source_type": (src.get("source") or {}).get("type", "unknown"),
+                "language": (src.get("source") or {}).get("language", ""),
+                "valid": val["valid"],
+                "total_errors": val["total_errors"],
+                "stage_status": val["stage_status"],
+                "profile_fill_stats": val["profile_fill_stats"],
+            }
+        )
+    return out
+
+
+def make_handler(runs_root: Path, datasets_root: Path = DEFAULT_DATASETS_ROOT) -> type[BaseHTTPRequestHandler]:
+    class WorkbenchHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+        def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_html(self, html_bytes: bytes) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(html_bytes)))
+            self.end_headers()
+            self.wfile.write(html_bytes)
+
+        def _read_body_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+
+            if path == "/" or path == "/index.html":
+                idx = STATIC_DIR / "index.html"
+                self._send_html(idx.read_bytes())
+                return
+
+            if path == "/api/overview":
+                cat_summary = _read_json(runs_root / "_catalog" / "summary.json") or {}
+                self._send_json({"catalog_summary": cat_summary, "runs": _list_runs(runs_root)})
+                return
+
+            if path == "/api/catalog":
+                ctype = (qs.get("type") or ["books"])[0]
+                tier = (qs.get("tier") or ["all"])[0]
+                q = (qs.get("q") or [""])[0].strip().lower()
+                limit = min(int((qs.get("limit") or ["100"])[0]), 500)
+                fname = "interviews_screening.jsonl" if ctype == "interviews" else "books_screening.jsonl"
+                rows = _read_jsonl(runs_root / "_catalog" / fname)
+                existing_runs = {d.name for d in runs_root.iterdir() if d.is_dir() and not d.name.startswith("_")} if runs_root.exists() else set()
+                filtered: list[dict[str, Any]] = []
+                for r in rows:
+                    if tier != "all" and r.get("tier") != tier:
+                        continue
+                    if q:
+                        hay = " ".join(
+                            str(r.get(k) or "") for k in ("title", "author", "subject_name", "item_id", "collection")
+                        ).lower()
+                        if q not in hay:
+                            continue
+                    r["ingested"] = r.get("item_id") in existing_runs
+                    filtered.append(r)
+                self._send_json({"total": len(filtered), "items": filtered[:limit]})
+                return
+
+            if path.startswith("/api/runs/"):
+                parts = [p for p in path.split("/") if p]
+                # /api/runs/<run_id> or /api/runs/<run_id>/export
+                if len(parts) == 3:
+                    run_id = parts[2]
+                    rdir = runs_root / run_id
+                    if not rdir.exists():
+                        self._send_json({"error": "run not found"}, HTTPStatus.NOT_FOUND)
+                        return
+                    seg_limit = min(int((qs.get("seg_limit") or ["300"])[0]), 2000)
+                    all_segs = _read_jsonl(rdir / STAGE_FILES["stage_1"])
+                    self._send_json(
+                        {
+                            "run_id": run_id,
+                            "source": _read_json(rdir / STAGE_FILES["stage_0"]),
+                            "segments_total": len(all_segs),
+                            "segments": all_segs[:seg_limit],
+                            "mentions": _read_jsonl(rdir / STAGE_FILES["stage_2_mentions"]),
+                            "life_stages": _read_jsonl(rdir / STAGE_FILES["stage_2_stages"]),
+                            "events": _read_jsonl(rdir / STAGE_FILES["stage_3"]),
+                            "profiles": _read_jsonl(rdir / STAGE_FILES["stage_4a"]),
+                            "labels": _read_jsonl(rdir / STAGE_FILES["stage_4b"]),
+                            "samples": _read_jsonl(rdir / STAGE_FILES["stage_5"]),
+                            "qc": _read_jsonl(rdir / STAGE_FILES["stage_6"]),
+                            "augmented": _read_jsonl(rdir / STAGE_FILES["stage_7"]),
+                            "training_samples": _read_jsonl(rdir / STAGE_FILES["stage_8_samples"]),
+                            "splits": _read_jsonl(rdir / STAGE_FILES["stage_8_splits"]),
+                            "summary": _read_json(rdir / STAGE_FILES["stage_8_summary"]),
+                            "validation": validate_run_dir(rdir),
+                        }
+                    )
+                    return
+
+                if len(parts) == 4 and parts[3] == "export":
+                    run_id = parts[2]
+                    fmt = (qs.get("format") or ["raw"])[0]
+                    rdir = runs_root / run_id
+                    if not rdir.exists():
+                        self._send_json({"error": "run not found"}, HTTPStatus.NOT_FOUND)
+                        return
+                    samples = _read_jsonl(rdir / STAGE_FILES["stage_8_samples"])
+                    try:
+                        formatted = format_samples_for_training(samples, fmt=fmt)
+                    except ValueError as e:
+                        self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                        return
+                    self._send_json({"format": fmt, "count": len(formatted), "items": formatted})
+                    return
+
+            self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            path = parsed.path
+
+            if path == "/api/screen":
+                summary = write_screening_catalog(runs_root, datasets_root)
+                self._send_json({"ok": True, "summary": summary})
+                return
+
+            if path == "/api/ingest":
+                body = self._read_body_json()
+                item_id = body.get("item_id")
+                if not item_id:
+                    self._send_json({"error": "missing item_id"}, HTTPStatus.BAD_REQUEST)
+                    return
+                try:
+                    rd = ingest_item_by_id(item_id, runs_root)
+                    val = validate_run_dir(rd)
+                    self._send_json({"ok": True, "run_id": rd.name, "validation": val})
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path.startswith("/api/runs/") and path.endswith("/qc"):
+                parts = [p for p in path.split("/") if p]
+                run_id = parts[2]
+                rdir = runs_root / run_id
+                if not rdir.exists():
+                    self._send_json({"error": "run not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                body = self._read_body_json()
+                sample_id = body.get("sample_id")
+                status = body.get("status")
+                issues = body.get("issues", [])
+                reviewer_id = body.get("reviewer_id", "human_ui")
+                if not sample_id or status not in ("pass", "needs_review", "reject"):
+                    self._send_json({"error": "invalid sample_id or status"}, HTTPStatus.BAD_REQUEST)
+                    return
+
+                qc_path = rdir / STAGE_FILES["stage_6"]
+                qc_rows = _read_jsonl(qc_path)
+                updated = False
+                for r in qc_rows:
+                    if r.get("sample_id") == sample_id:
+                        r["status"] = status
+                        r["issues"] = issues
+                        r["reviewer_id"] = reviewer_id
+                        updated = True
+                        break
+                if not updated:
+                    qc_rows.append(
+                        {"sample_id": sample_id, "status": status, "issues": issues, "reviewer_id": reviewer_id}
+                    )
+                _write_jsonl(qc_path, qc_rows)
+
+                # Re-sync 08_training_samples.jsonl to only include pass samples
+                pass_ids = {r["sample_id"] for r in qc_rows if r.get("status") == "pass"}
+                all_samples = _read_jsonl(rdir / STAGE_FILES["stage_5"])
+                valid_samples = [s for s in all_samples if s.get("sample_id") in pass_ids]
+                _write_jsonl(rdir / STAGE_FILES["stage_8_samples"], valid_samples)
+
+                self._send_json({"ok": True, "pass_count": len(valid_samples), "qc": qc_rows})
+                return
+
+            self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
+
+    return WorkbenchHandler
+
+
+def run_server(
+    host: str = "127.0.0.1",
+    port: int = 8000,
+    runs_root: Path | None = None,
+    datasets_root: Path = DEFAULT_DATASETS_ROOT,
+) -> None:
+    if runs_root is None:
+        runs_root = Path(__file__).resolve().parent.parent.parent / "runs"
+    handler = make_handler(runs_root=runs_root, datasets_root=datasets_root)
+    server = ThreadingHTTPServer((host, port), handler)
+    print(f"Behavioral Data Pipeline Workbench running at http://{host}:{port}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nShutting down workbench.")
+    finally:
+        server.server_close()

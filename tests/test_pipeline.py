@@ -1,0 +1,129 @@
+"""Unit tests for Stage 0-8 schemas, anti-leakage checks, screener, Stage 0-1 parsers, and export."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from src.demo_seed import seed_demo_b001
+from src.schemas.validators import validate_profile, validate_run_dir, validate_sample
+from src.stages.stage0_1 import ingest_autobiography, ingest_interview
+from src.stages.stage8_export import format_samples_for_training
+
+
+class PipelinePhase1Tests(unittest.TestCase):
+    def test_demo_b001_validates_cleanly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            rd = seed_demo_b001(Path(tmp))
+            report = validate_run_dir(rd)
+            self.assertTrue(report["valid"], msg=f"Unexpected issues: {report['issues']}")
+            self.assertEqual(report["stage_status"]["stage_1"]["count"], 5)
+            self.assertEqual(report["stage_status"]["stage_3"]["count"], 5)
+            self.assertEqual(report["stage_status"]["stage_4a"]["count"], 2)
+            self.assertEqual(report["stage_status"]["stage_8_samples"]["count"], 6)
+            self.assertGreater(report["profile_fill_stats"]["tier1_avg_filled"], 0)
+
+    def test_future_leakage_in_profile_is_caught(self) -> None:
+        bad_profile = {
+            "person_id": "P001",
+            "profile_id": "P001_BAD",
+            "cutoff": {"type": "before_event", "target_event_id": "E028", "time_id": "T028"},
+            "history_event_ids": ["E025", "E028"],
+            "dimensions": {k: {} for k in [
+                "demographics", "personality", "moral_values", "personal_values",
+                "cognitive_style", "risk_preferences", "social_preferences", "decision_style",
+                "conflict_style", "emotional_patterns", "motivations", "life_goals",
+                "socioeconomic_state", "social_relationships", "behavioral_patterns",
+            ]},
+        }
+        issues = validate_profile(bad_profile)
+        self.assertTrue(any("future_leakage" in i.message for i in issues))
+
+    def test_motivation_perception_leakage_is_caught(self) -> None:
+        bad_sample = {
+            "sample_id": "S1",
+            "person_id": "P001",
+            "target_event_id": "E028",
+            "task": "motivation",
+            "input": {"scenario": {"description": "x", "perception": "leaked reason"}, "question": "why?"},
+            "output": {"value": ["reason"]},
+            "metadata": {"group_id": "G1"},
+        }
+        issues = validate_sample(bad_sample)
+        self.assertTrue(any("label_leakage" in i.message for i in issues))
+
+    def test_autobiography_and_interview_stage01_ingestion(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            book_txt = tmp_path / "sample_book.txt"
+            book_txt.write_text(
+                "CHAPTER I Early Years\n\n"
+                "In 1890, when I was 20 years old, I decided to leave home and seek work in the city.\n\n"
+                "CHAPTER II Turning Point\n\n"
+                "My supervisor asked me to sign a false ledger, and I refused because I valued my integrity.\n",
+                encoding="utf-8",
+            )
+            rd = ingest_autobiography(
+                {
+                    "item_id": "test_book",
+                    "title": "My Life",
+                    "author": "Test Author",
+                    "language": "en",
+                    "collection": "test",
+                    "license": "Public Domain",
+                    "file_path": str(book_txt),
+                },
+                tmp_path / "runs",
+            )
+            rep = validate_run_dir(rd)
+            self.assertTrue(rep["valid"], msg=rep["issues"])
+            self.assertEqual(rep["stage_status"]["stage_1"]["count"], 2)
+
+            iv_txt = tmp_path / "sample_iv_transcript.txt"
+            iv_txt.write_text(
+                "**Adam Stacoviak:** Welcome to the show! Why did you leave your old company?\n\n"
+                "**Jane Doe:** In 2019 I decided to resign because I wanted to build open-source tools.\n",
+                encoding="utf-8",
+            )
+            rd_iv = ingest_interview(
+                {
+                    "item_id": "test_iv",
+                    "title": "[2020] Building OSS",
+                    "subject_name": "Jane Doe",
+                    "language": "en",
+                    "collection": "changelog_interviews_en",
+                    "license": "MIT",
+                    "file_path": str(iv_txt),
+                },
+                tmp_path / "runs",
+            )
+            rep_iv = validate_run_dir(rd_iv)
+            self.assertTrue(rep_iv["valid"], msg=rep_iv["issues"])
+            self.assertEqual(rep_iv["stage_status"]["stage_1"]["count"], 2)
+
+    def test_stage8_prompt_formatter(self) -> None:
+        samples = [
+            {
+                "sample_id": "S1",
+                "task": "action",
+                "input": {
+                    "temporal_context": {"age": 28, "life_stage": "early"},
+                    "profile": {"demographics": {"occupation": "inspector"}},
+                    "history": [{"summary": "Started work at 25."}],
+                    "scenario": {"description": "Boss asked to alter report."},
+                    "question": "What did they do?",
+                    "options": [],
+                },
+                "output": {"value": "Refused"},
+                "metadata": {"group_id": "G1"},
+            }
+        ]
+        msgs = format_samples_for_training(samples, fmt="messages")
+        self.assertEqual(len(msgs[0]["messages"]), 3)
+        pp = format_samples_for_training(samples, fmt="paper_prompt")
+        self.assertIn("TASK: action", pp[0]["prompt"])
+
+
+if __name__ == "__main__":
+    unittest.main()
