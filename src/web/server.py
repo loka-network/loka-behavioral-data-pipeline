@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import hmac
+import io
 import json
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from src.schemas.constants import STAGE_FILES
 from src.schemas.validators import validate_run_dir
@@ -230,6 +232,75 @@ def make_handler(
             if path == "/api/screen":
                 summary = write_screening_catalog(runs_root, datasets_root)
                 self._send_json({"ok": True, "summary": summary})
+                return
+
+            if path == "/api/upload":
+                qs = parse_qs(parsed.query)
+                target = (qs.get("target") or ["books"])[0]
+                if target not in ("books", "interviews"):
+                    self._send_json({"error": "target must be 'books' or 'interviews'"}, HTTPStatus.BAD_REQUEST)
+                    return
+                raw_name = (qs.get("filename") or [""])[0]
+                if not raw_name:
+                    raw_name = unquote(self.headers.get("X-Filename", ""))
+                safe_name = Path(raw_name).name.strip()
+                if not safe_name or safe_name in (".", ".."):
+                    self._send_json({"error": "invalid or missing filename"}, HTTPStatus.BAD_REQUEST)
+                    return
+                auto_screen = (qs.get("auto_screen") or ["1"])[0] != "0"
+
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 500 * 1024 * 1024:
+                    self._send_json({"error": "empty file or exceeds 500MB limit"}, HTTPStatus.BAD_REQUEST)
+                    return
+                payload = self.rfile.read(length)
+
+                dest_dir = datasets_root / ("uploaded_books" if target == "books" else "uploaded_interviews")
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                allowed_exts = {".txt", ".md", ".jsonl"}
+                saved: list[str] = []
+                skipped: list[str] = []
+
+                ext = Path(safe_name).suffix.lower()
+                if ext == ".zip":
+                    try:
+                        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+                            for info in zf.infolist():
+                                if info.is_dir():
+                                    continue
+                                member = info.filename
+                                if "__MACOSX" in member or Path(member).name.startswith("."):
+                                    continue
+                                if Path(member).suffix.lower() not in allowed_exts:
+                                    skipped.append(member)
+                                    continue
+                                out_name = Path(member).name
+                                out_path = dest_dir / out_name
+                                out_path.write_bytes(zf.read(info))
+                                saved.append(out_name)
+                    except zipfile.BadZipFile:
+                        self._send_json({"error": "invalid zip archive"}, HTTPStatus.BAD_REQUEST)
+                        return
+                elif ext in allowed_exts:
+                    (dest_dir / safe_name).write_bytes(payload)
+                    saved.append(safe_name)
+                else:
+                    self._send_json(
+                        {"error": f"unsupported file extension '{ext}'; allowed: .txt, .md, .jsonl, .zip"},
+                        HTTPStatus.BAD_REQUEST,
+                    )
+                    return
+
+                summary = write_screening_catalog(runs_root, datasets_root) if auto_screen else None
+                self._send_json(
+                    {
+                        "ok": True,
+                        "target": target,
+                        "saved_files": saved,
+                        "skipped_files": skipped,
+                        "summary": summary,
+                    }
+                )
                 return
 
             if path == "/api/ingest":

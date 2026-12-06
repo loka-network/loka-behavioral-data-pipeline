@@ -161,6 +161,52 @@ class PipelinePhase1Tests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn(b"demo_B001_P001", body)
 
+    def test_upload_single_book_and_zip_archive(self) -> None:
+        import io
+        import json
+        import zipfile
+        from email.message import Message
+        from src.web.server import make_handler
+
+        def dispatch_post(handler_cls: type, path: str, payload: bytes) -> tuple[int, dict]:
+            h = handler_cls.__new__(handler_cls)
+            h.path = path
+            h.headers = Message()
+            h.headers["Content-Length"] = str(len(payload))
+            h.rfile = io.BytesIO(payload)
+            h.wfile = io.BytesIO()
+            captured: list[int] = []
+            h.send_response = lambda code, *a, **kw: captured.append(int(code))
+            h.send_header = lambda *a, **kw: None
+            h.end_headers = lambda: None
+            h.do_POST()
+            return captured[0], json.loads(h.wfile.getvalue().decode("utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            runs_root = tmp_path / "runs"
+            ds_root = tmp_path / "datasets"
+            handler_cls = make_handler(runs_root=runs_root, datasets_root=ds_root)
+
+            # 1. Upload single .txt autobiography
+            book_bytes = (
+                b"CHAPTER I\n\nIn 1890 when I was 20 years old, I decided to leave home because I wanted to study.\n"
+            )
+            status, data = dispatch_post(handler_cls, "/api/upload?target=books&filename=My_Autobiography.txt&auto_screen=1", book_bytes)
+            self.assertEqual(status, 200)
+            self.assertEqual(data["saved_files"], ["My_Autobiography.txt"])
+            self.assertEqual(data["summary"]["books_total"], 1)
+
+            # 2. Upload .zip archive containing an interview
+            zbuf = io.BytesIO()
+            with zipfile.ZipFile(zbuf, "w") as zf:
+                zf.writestr("folder/ep1.txt", "**Host:** Why did you resign?\n\n**Alice:** I decided to resign in 2022 because I wanted independence.\n")
+                zf.writestr("__MACOSX/._ep1.txt", "junk")
+            status, data = dispatch_post(handler_cls, "/api/upload?target=interviews&filename=batch.zip&auto_screen=1", zbuf.getvalue())
+            self.assertEqual(status, 200)
+            self.assertEqual(data["saved_files"], ["ep1.txt"])
+            self.assertEqual(data["summary"]["interviews_total"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -58,6 +58,7 @@ _CHANGELOG_HOSTS = {
     "ian lopshire",
 }
 _CHANGELOG_SPEAKER_RE = re.compile(r"(?m)^\*\*([^*\n]{1,60}?):\*\*\s*")
+_PLAIN_SPEAKER_RE = re.compile(r"(?m)^([A-Za-z\u4e00-\u9fff][A-Za-z0-9\u4e00-\u9fff ._\-]{0,40})[:：]\s+")
 
 
 def strip_gutenberg_boilerplate(text: str) -> str:
@@ -237,12 +238,40 @@ def screen_all_books(datasets_root: Path = DEFAULT_DATASETS_ROOT) -> list[dict[s
                     )
                 )
 
+    # 3. uploaded_books (uploaded via Web UI)
+    up_books = datasets_root / "uploaded_books"
+    if up_books.exists():
+        for txt in sorted(up_books.rglob("*")):
+            if not txt.is_file() or txt.suffix.lower() not in (".txt", ".md"):
+                continue
+            stem = txt.stem
+            if " — " in stem:
+                title, author = stem.split(" — ", 1)
+            elif " - " in stem:
+                title, author = stem.split(" - ", 1)
+            else:
+                title, author = stem, "Unknown"
+            item_id = f"upb_{re.sub(r'[^a-z0-9]+', '_', stem.lower()).strip('_')[:48]}"
+            results.append(
+                _score_book_text(
+                    item_id=item_id,
+                    title=title.strip(),
+                    author=author.strip(),
+                    language="en",
+                    collection="uploaded_books",
+                    file_path=txt,
+                    license_note="Uploaded (Internal)",
+                )
+            )
+
     results.sort(key=lambda x: (-x["score"], -x["decision_per_10k"], x["title"]))
     return results
 
 
 def _parse_changelog_turns(text: str) -> list[tuple[str, str]]:
     matches = list(_CHANGELOG_SPEAKER_RE.finditer(text))
+    if not matches:
+        matches = list(_PLAIN_SPEAKER_RE.finditer(text))
     turns: list[tuple[str, str]] = []
     for idx, m in enumerate(matches):
         speaker = m.group(1).strip()
@@ -423,6 +452,61 @@ def screen_all_interviews(datasets_root: Path = DEFAULT_DATASETS_ROOT) -> list[d
                     "score": score,
                     "tier": tier,
                     "reasons": reasons,
+                }
+            )
+
+    # 3. uploaded_interviews (uploaded via Web UI)
+    up_iv_dir = datasets_root / "uploaded_interviews"
+    if up_iv_dir.exists():
+        for txt in sorted(up_iv_dir.rglob("*")):
+            if not txt.is_file() or txt.suffix.lower() not in (".txt", ".md"):
+                continue
+            raw = txt.read_text(encoding="utf-8", errors="ignore")
+            turns = _parse_changelog_turns(raw)
+            if not turns:
+                turns = [("Subject", " ".join(raw.split()))]
+            guest_words = defaultdict(int)
+            guest_turns = defaultdict(int)
+            guest_texts = defaultdict(list)
+            for spk, body in turns:
+                low = spk.lower()
+                if low in _CHANGELOG_HOSTS or low in ("host", "interviewer", "主持人", "记者"):
+                    continue
+                guest_words[spk] += len(body.split())
+                guest_turns[spk] += 1
+                guest_texts[spk].append(body)
+            if not guest_words:
+                guest_words["Subject"] = len(raw.split())
+                guest_turns["Subject"] = len(turns)
+                guest_texts["Subject"] = [raw]
+            main_guest = max(guest_words, key=lambda k: guest_words[k])
+            subj_words = guest_words[main_guest]
+            subj_turns = guest_turns[main_guest]
+            subj_blob = " ".join(guest_texts[main_guest])
+            dec_per_10k = len(_DECISION_RE.findall(subj_blob)) * 10_000.0 / max(subj_words, 1)
+            ya_per_10k = len(_YEAR_AGE_RE.findall(subj_blob)) * 10_000.0 / max(subj_words, 1)
+            score = min(100.0, round(40.0 + min(30.0, subj_words / 100.0) + min(30.0, dec_per_10k * 2.0), 1))
+            tier = "A_recommended" if score >= 75 else ("B_candidate" if score >= 45 else "C_exclude")
+            slug = re.sub(r"[^a-z0-9]+", "_", txt.stem.lower()).strip("_")[:52] or "item"
+            results.append(
+                {
+                    "item_id": f"upi_{slug}",
+                    "source_type": "interview",
+                    "collection": "uploaded_interviews",
+                    "title": txt.stem,
+                    "subject_name": main_guest,
+                    "guest_count": len(guest_words),
+                    "language": "en",
+                    "license": "Uploaded (Internal)",
+                    "file_path": str(txt),
+                    "total_turns": len(turns),
+                    "subject_turns": subj_turns,
+                    "subject_word_count": subj_words,
+                    "year_age_per_10k": round(ya_per_10k, 2),
+                    "decision_per_10k": round(dec_per_10k, 2),
+                    "score": score,
+                    "tier": tier,
+                    "reasons": ["网页上传访谈"],
                 }
             )
 

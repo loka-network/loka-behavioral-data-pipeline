@@ -160,10 +160,14 @@ def ingest_interview(item: dict[str, Any], runs_root: Path) -> Path:
     )
 
     turns_raw: list[tuple[str, str, str]] = []  # (speaker_name, speaker_role, text)
-    if item.get("collection") == "changelog_interviews_en":
+    if item.get("collection") in ("changelog_interviews_en", "uploaded_interviews"):
         raw = Path(item["file_path"]).read_text(encoding="utf-8", errors="ignore")
-        for spk, body in _parse_changelog_turns(raw):
-            if spk.lower() in _CHANGELOG_HOSTS:
+        parsed_turns = _parse_changelog_turns(raw)
+        if not parsed_turns:
+            parsed_turns = [(subject_name, " ".join(raw.split()))]
+        for spk, body in parsed_turns:
+            low = spk.lower()
+            if low in _CHANGELOG_HOSTS or low in ("host", "interviewer", "主持人", "记者"):
                 role = "interviewer"
             elif spk == subject_name:
                 role = "subject"

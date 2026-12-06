@@ -14,7 +14,7 @@ services:
       WORKBENCH_USER: "${WORKBENCH_USER:-}"
       WORKBENCH_PASSWORD: "${WORKBENCH_PASSWORD:-}"
     volumes:
-      # 宿主机原始语料目录（只读挂载）
-      - "${HOST_DATASETS_DIR:-/data/datasets}:/data/datasets:ro"
+      # 宿主机原始语料目录（支持网页上传新自传/访谈到 uploaded_books / uploaded_interviews）
+      - "${HOST_DATASETS_DIR:-/data/datasets}:/data/datasets"
       # 宿主机流水线产物与筛选目录（持久化读写）
       - "${HOST_RUNS_DIR:-./runs}:/data/runs"
