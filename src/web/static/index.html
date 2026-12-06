@@ -219,6 +219,7 @@ const STATE = {
   stage3Filter: 'decision',
   catalogFilter: { tier: 'A_recommended', q: '' },
   exportFormat: 'raw',
+  exportShowAll: false,
   exportData: null,
 };
 
@@ -765,19 +766,30 @@ async function setQc(sampleId, status) {
 }
 
 function viewStage8(d) {
+  const totalExport = d.training_samples?.length || 0;
+  const shownItems = STATE.exportData
+    ? (STATE.exportShowAll ? STATE.exportData.items : STATE.exportData.items.slice(0, 2))
+    : [];
   return `
     <div class="card">
       <div class="toolbar">
-        <strong>Stage 8 训练格式导出器（Prompt Formatter）：</strong>
+        <strong>Stage 8 训练格式导出器（共 ${totalExport} 条通过质检的样本）：</strong>
         <select onchange="STATE.exportFormat=this.value;loadExportPreview();">
           <option value="raw" ${STATE.exportFormat==='raw'?'selected':''}>原版 08_training_samples.jsonl</option>
           <option value="messages" ${STATE.exportFormat==='messages'?'selected':''}>对话微调格式（messages）</option>
           <option value="paper_prompt" ${STATE.exportFormat==='paper_prompt'?'selected':''}>论文风格（prompt / completion）</option>
         </select>
         <button class="primary sm" onclick="loadExportPreview()">预览导出格式</button>
+        <button class="sm pass" onclick="downloadExportJsonl()">⬇ 下载完整 JSONL (${totalExport} 条)</button>
       </div>
       <div id="export-preview">
-        ${STATE.exportData ? `<pre>${esc(JSON.stringify(STATE.exportData.items.slice(0, 2), null, 2))}</pre>` : '<span style="font-size:12px;color:var(--muted);">点击“预览导出格式”查看前 2 条转换结果</span>'}
+        ${STATE.exportData ? `
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px;color:var(--muted);">
+            <span>当前展示 <strong>${shownItems.length} / ${STATE.exportData.count}</strong> 条（格式：<code>${esc(STATE.exportData.format)}</code>）</span>
+            ${STATE.exportData.count > 2 ? `<button class="sm" onclick="STATE.exportShowAll=!STATE.exportShowAll;renderRunDetail(document.getElementById('content'));">${STATE.exportShowAll ? '收起为前 2 条' : '展开查看全部 ' + STATE.exportData.count + ' 条'}</button>` : ''}
+          </div>
+          <pre>${esc(JSON.stringify(shownItems, null, 2))}</pre>
+        ` : `<span style="font-size:12px;color:var(--muted);">Stage 4B/5 经过 Stage 6 质检通过的 <strong>${totalExport} 条</strong>样本会全部在此合并导出。点击“预览导出格式”或直接点击“下载完整 JSONL”。</span>`}
       </div>
     </div>
     <div class="card">
@@ -790,6 +802,17 @@ function viewStage8(d) {
 async function loadExportPreview() {
   STATE.exportData = await api(`/api/runs/${encodeURIComponent(STATE.currentRunId)}/export?format=${STATE.exportFormat}`);
   renderRunDetail(document.getElementById('content'));
+}
+
+async function downloadExportJsonl() {
+  const data = await api(`/api/runs/${encodeURIComponent(STATE.currentRunId)}/export?format=${STATE.exportFormat}`);
+  const lines = (data.items || []).map(x => JSON.stringify(x)).join('\n') + '\n';
+  const blob = new Blob([lines], { type: 'application/jsonl;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${STATE.currentRunId}_${STATE.exportFormat}.jsonl`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 refreshAll();
