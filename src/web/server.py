@@ -6,6 +6,7 @@ import base64
 import hmac
 import io
 import json
+import threading
 import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,9 +14,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from src.llm.client import LLMClient, load_llm_config, save_llm_config
 from src.schemas.constants import STAGE_FILES
 from src.schemas.validators import validate_run_dir
 from src.screener.scanner import DEFAULT_DATASETS_ROOT, write_screening_catalog
+from src.stages.pipeline_runner import run_stages_2_to_8
 from src.stages.stage0_1 import ingest_item_by_id
 from src.stages.stage8_export import format_samples_for_training
 
@@ -85,6 +88,8 @@ def make_handler(
         if auth_enabled
         else ""
     )
+    jobs_lock = threading.Lock()
+    jobs_state: dict[str, dict[str, Any]] = {}
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -146,7 +151,12 @@ def make_handler(
 
             if path == "/api/overview":
                 cat_summary = _read_json(runs_root / "_catalog" / "summary.json") or {}
-                self._send_json({"catalog_summary": cat_summary, "runs": _list_runs(runs_root)})
+                llm_pub = load_llm_config(runs_root).to_public_dict()
+                self._send_json({"catalog_summary": cat_summary, "runs": _list_runs(runs_root), "llm_config": llm_pub})
+                return
+
+            if path == "/api/config/llm":
+                self._send_json(load_llm_config(runs_root).to_public_dict())
                 return
 
             if path == "/api/catalog":
@@ -205,6 +215,13 @@ def make_handler(
                     )
                     return
 
+                if len(parts) == 4 and parts[3] == "job":
+                    run_id = parts[2]
+                    with jobs_lock:
+                        job = dict(jobs_state.get(run_id) or {"status": "idle", "stage": "", "pct": 0, "message": ""})
+                    self._send_json(job)
+                    return
+
                 if len(parts) == 4 and parts[3] == "export":
                     run_id = parts[2]
                     fmt = (qs.get("format") or ["raw"])[0]
@@ -232,6 +249,61 @@ def make_handler(
             if path == "/api/screen":
                 summary = write_screening_catalog(runs_root, datasets_root)
                 self._send_json({"ok": True, "summary": summary})
+                return
+
+            if path == "/api/config/llm":
+                body = self._read_body_json()
+                cfg = save_llm_config(runs_root, body)
+                self._send_json({"ok": True, "config": cfg.to_public_dict()})
+                return
+
+            if path == "/api/config/llm/test":
+                body = self._read_body_json()
+                cfg = save_llm_config(runs_root, body) if body else load_llm_config(runs_root)
+                try:
+                    result = LLMClient(cfg).test_connection()
+                    self._send_json(result)
+                except Exception as e:
+                    self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path.startswith("/api/runs/") and path.endswith("/run"):
+                parts = [p for p in path.split("/") if p]
+                run_id = parts[2]
+                rdir = runs_root / run_id
+                if not rdir.exists():
+                    self._send_json({"error": "run not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                cfg = load_llm_config(runs_root)
+                if not cfg.api_key:
+                    self._send_json({"error": "请先点击右上角「⚙ API 配置」填写并保存 API Key"}, HTTPStatus.BAD_REQUEST)
+                    return
+                with jobs_lock:
+                    cur_job = jobs_state.get(run_id)
+                    if cur_job and cur_job.get("status") == "running":
+                        self._send_json({"ok": True, "job": cur_job})
+                        return
+                    jobs_state[run_id] = {"status": "running", "stage": "init", "pct": 5, "message": "正在启动 Stage 2 → Stage 8..."}
+
+                def _worker() -> None:
+                    def _cb(stage: str, pct: int, msg: str) -> None:
+                        with jobs_lock:
+                            jobs_state[run_id] = {"status": "running", "stage": stage, "pct": pct, "message": msg}
+                    try:
+                        val = run_stages_2_to_8(run_id, runs_root, progress_cb=_cb)
+                        with jobs_lock:
+                            jobs_state[run_id] = {
+                                "status": "done",
+                                "stage": "done",
+                                "pct": 100,
+                                "message": f"完成！校验状态：{'通过' if val['valid'] else '有警告'}（有效样本 {val['stage_status']['stage_8_samples']['count']} 条）",
+                            }
+                    except Exception as exc:
+                        with jobs_lock:
+                            jobs_state[run_id] = {"status": "error", "stage": "error", "pct": 0, "message": f"执行失败：{exc}"}
+
+                threading.Thread(target=_worker, daemon=True).start()
+                self._send_json({"ok": True, "job": jobs_state[run_id]})
                 return
 
             if path == "/api/upload":

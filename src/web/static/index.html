@@ -193,12 +193,60 @@
       <h2 id="page-title">总览看板</h2>
       <div style="display:flex;gap:8px;align-items:center;">
         <span id="status-msg" style="font-size:12px;color:var(--muted);"></span>
+        <button id="api-cfg-btn" onclick="openApiModal()">⚙ API 配置</button>
         <button class="primary" onclick="openUploadModal()">⬆ 上传自传/访谈</button>
         <button onclick="refreshAll()">刷新数据</button>
       </div>
     </header>
     <div class="content" id="content">加载中...</div>
   </main>
+
+  <div class="modal-backdrop" id="api-modal" onclick="if(event.target===this) closeApiModal()">
+    <div class="modal">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <strong>⚙ 大模型 API 配置（热更新，保存即生效，无需重启）</strong>
+        <button class="sm" onclick="closeApiModal()">关闭</button>
+      </div>
+      <div style="margin-bottom:12px;font-size:12px;color:var(--muted);">
+        支持任何 OpenAI 兼容接口（DeepSeek / OpenAI / 本地 vLLM / Ollama 等）。配置持久化保存在服务器 <code>runs/_config/llm_config.json</code>，不会提交到 Git。
+      </div>
+      <div style="display:grid;gap:10px;margin-bottom:14px;">
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">Base URL (OpenAI 兼容地址)</label>
+          <input type="text" id="cfg-base-url" style="width:100%;" placeholder="https://api.deepseek.com" />
+        </div>
+        <div>
+          <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">API Key <span id="cfg-key-hint" style="font-weight:400;color:var(--muted);"></span></label>
+          <input type="password" id="cfg-api-key" style="width:100%;border:1px solid var(--border);border-radius:7px;padding:7px 11px;font-size:13px;" placeholder="留空表示保持当前已保存的 Key 不变" />
+        </div>
+        <div class="grid-2">
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">抽取模型（Stage 2–4B）</label>
+            <input type="text" id="cfg-ext-model" style="width:100%;" placeholder="deepseek-v4-flash" />
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">独立质检模型（Stage 6）</label>
+            <input type="text" id="cfg-ver-model" style="width:100%;" placeholder="deepseek-v4-pro" />
+          </div>
+        </div>
+        <div class="grid-2">
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">每批分段数（chunk_size）</label>
+            <input type="number" id="cfg-chunk-size" min="5" max="80" style="width:100%;border:1px solid var(--border);border-radius:7px;padding:7px 11px;font-size:13px;" />
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;font-weight:600;margin-bottom:4px;">单次最大批数（max_chunks）</label>
+            <input type="number" id="cfg-max-chunks" min="1" max="100" style="width:100%;border:1px solid var(--border);border-radius:7px;padding:7px 11px;font-size:13px;" />
+          </div>
+        </div>
+      </div>
+      <div id="api-cfg-status" style="font-size:12px;color:var(--muted);margin-bottom:12px;min-height:18px;"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button onclick="testApiConfig()">测试连通性</button>
+        <button class="primary" onclick="saveApiConfig()">保存配置（免重启生效）</button>
+      </div>
+    </div>
+  </div>
 
   <div class="modal-backdrop" id="upload-modal" onclick="if(event.target===this) closeUploadModal()">
     <div class="modal">
@@ -249,6 +297,8 @@ const STATE = {
   exportFormat: 'raw',
   exportShowAll: false,
   exportData: null,
+  currentJob: null,
+  jobTimer: null,
 };
 
 function esc(s) {
@@ -269,6 +319,11 @@ async function api(url, opts) {
 async function refreshAll() {
   setStatus('正在刷新...');
   STATE.overview = await api('/api/overview');
+  const llm = STATE.overview?.llm_config || {};
+  const cfgBtn = document.getElementById('api-cfg-btn');
+  if (cfgBtn) {
+    cfgBtn.textContent = llm.has_api_key ? `⚙ API 已配 (${llm.extractor_model})` : '⚙ API 配置（未填Key）';
+  }
   renderSidebarRuns();
   if (STATE.view === 'run' && STATE.currentRunId) {
     await loadRun(STATE.currentRunId);
@@ -317,8 +372,10 @@ async function loadRun(runId) {
   renderSidebarRuns();
   setStatus('加载实例 ' + runId + '...');
   STATE.currentRun = await api('/api/runs/' + encodeURIComponent(runId));
+  STATE.currentJob = await api('/api/runs/' + encodeURIComponent(runId) + '/job');
   STATE.exportData = null;
   renderMain();
+  if (STATE.currentJob?.status === 'running') startJobPolling(runId);
   setStatus('');
 }
 
@@ -486,6 +543,36 @@ function renderRunDetail(el) {
     { id: 'stage_8', label: 'Stage 8', name: '总览与格式导出', cnt: `${d.training_samples.length} 可训`, ok: st.stage_8_samples?.present },
   ];
 
+  const job = STATE.currentJob || { status: 'idle', pct: 0, message: '' };
+  const isRunning = job.status === 'running';
+  const llm = STATE.overview?.llm_config || {};
+  const runBarHtml = `
+    <div class="card" style="padding:12px 16px;margin-bottom:14px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+        <div>
+          <strong>自动化流水线执行（Stage 2 → Stage 8）</strong>
+          <span style="font-size:12px;color:var(--muted);margin-left:8px;">
+            抽取：<code>${esc(llm.extractor_model || '未配置')}</code> · 独立质检：<code>${esc(llm.verifier_model || '未配置')}</code>
+          </span>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          <button class="sm" onclick="openApiModal()">切换 API / 模型</button>
+          <button class="primary sm" ${isRunning ? 'disabled' : ''} onclick="triggerRunStages2to8('${esc(STATE.currentRunId)}')">
+            ${isRunning ? '⏳ 正在运行 Stage 2 → 8...' : '▶ 运行 Stage 2 → 8'}
+          </button>
+        </div>
+      </div>
+      ${job.status && job.status !== 'idle' ? `
+        <div style="margin-top:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;color:${job.status==='error'?'var(--red)':(job.status==='done'?'var(--green)':'var(--primary)')};">
+            <span>${esc(job.message)}</span>
+            <strong>${job.pct || 0}%</strong>
+          </div>
+          <div class="bar-bg"><div class="bar-fill" style="width:${job.pct || 0}%;background:${job.status==='error'?'var(--red)':(job.status==='done'?'var(--green)':'var(--primary)')}"></div></div>
+        </div>
+      ` : ''}
+    </div>`;
+
   const stepperHtml = `<div class="stepper">${tabs.map(t => `
     <div class="step-tab ${STATE.currentStageTab===t.id?'active':''}" onclick="STATE.currentStageTab='${t.id}';renderRunDetail(document.getElementById('content'));">
       <div class="s-top"><span>${t.label}</span><span>${t.ok ? '✓' : '○'}</span></div>
@@ -502,7 +589,7 @@ function renderRunDetail(el) {
   else if (STATE.currentStageTab === 'stage_6') bodyHtml = viewStage6(d);
   else if (STATE.currentStageTab === 'stage_8') bodyHtml = viewStage8(d);
 
-  el.innerHTML = stepperHtml + bodyHtml;
+  el.innerHTML = runBarHtml + stepperHtml + bodyHtml;
 }
 
 function showEvidence(segId, quote) {
@@ -542,6 +629,99 @@ function openUploadModal(defaultTarget) {
 
 function closeUploadModal() {
   document.getElementById('upload-modal').classList.remove('open');
+}
+
+async function openApiModal() {
+  const cfg = await api('/api/config/llm');
+  document.getElementById('cfg-base-url').value = cfg.base_url || 'https://api.deepseek.com';
+  document.getElementById('cfg-api-key').value = '';
+  document.getElementById('cfg-key-hint').textContent = cfg.has_api_key ? `（当前已保存：${cfg.api_key_masked}）` : '（尚未配置）';
+  document.getElementById('cfg-ext-model').value = cfg.extractor_model || 'deepseek-v4-flash';
+  document.getElementById('cfg-ver-model').value = cfg.verifier_model || 'deepseek-v4-pro';
+  document.getElementById('cfg-chunk-size').value = cfg.chunk_size || 25;
+  document.getElementById('cfg-max-chunks').value = cfg.max_chunks || 12;
+  document.getElementById('api-cfg-status').textContent = '';
+  document.getElementById('api-modal').classList.add('open');
+}
+
+function closeApiModal() {
+  document.getElementById('api-modal').classList.remove('open');
+}
+
+function _collectApiPayload() {
+  return {
+    base_url: document.getElementById('cfg-base-url').value.trim(),
+    api_key: document.getElementById('cfg-api-key').value.trim(),
+    extractor_model: document.getElementById('cfg-ext-model').value.trim(),
+    verifier_model: document.getElementById('cfg-ver-model').value.trim(),
+    chunk_size: parseInt(document.getElementById('cfg-chunk-size').value || '25', 10),
+    max_chunks: parseInt(document.getElementById('cfg-max-chunks').value || '12', 10),
+  };
+}
+
+async function saveApiConfig() {
+  const st = document.getElementById('api-cfg-status');
+  st.textContent = '正在保存...';
+  try {
+    await api('/api/config/llm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(_collectApiPayload()),
+    });
+    st.textContent = '✓ 已保存并立即生效（无需重启服务）！';
+    await refreshAll();
+    setTimeout(closeApiModal, 500);
+  } catch (e) {
+    st.textContent = '✕ 保存失败：' + e.message;
+  }
+}
+
+async function testApiConfig() {
+  const st = document.getElementById('api-cfg-status');
+  st.textContent = '正在测试抽取模型与质检模型连通性...';
+  try {
+    const res = await api('/api/config/llm/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(_collectApiPayload()),
+    });
+    st.textContent = `✓ 连通成功！抽取模型=${res.extractor.returned} (${res.extractor.reply})，质检模型=${res.verifier.returned} (${res.verifier.reply})`;
+    await refreshAll();
+  } catch (e) {
+    st.textContent = '✕ 连通失败：' + e.message;
+  }
+}
+
+async function triggerRunStages2to8(runId) {
+  try {
+    const res = await api(`/api/runs/${encodeURIComponent(runId)}/run`, { method: 'POST' });
+    STATE.currentJob = res.job;
+    renderRunDetail(document.getElementById('content'));
+    startJobPolling(runId);
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function startJobPolling(runId) {
+  if (STATE.jobTimer) clearInterval(STATE.jobTimer);
+  STATE.jobTimer = setInterval(async () => {
+    try {
+      const job = await api(`/api/runs/${encodeURIComponent(runId)}/job`);
+      STATE.currentJob = job;
+      if (STATE.view === 'run' && STATE.currentRunId === runId) {
+        renderRunDetail(document.getElementById('content'));
+      }
+      if (job.status !== 'running') {
+        clearInterval(STATE.jobTimer);
+        STATE.jobTimer = null;
+        await refreshAll();
+      }
+    } catch (e) {
+      clearInterval(STATE.jobTimer);
+      STATE.jobTimer = null;
+    }
+  }, 1500);
 }
 
 async function startUpload() {

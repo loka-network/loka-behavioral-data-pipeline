@@ -207,6 +207,31 @@ class PipelinePhase1Tests(unittest.TestCase):
             self.assertEqual(data["saved_files"], ["ep1.txt"])
             self.assertEqual(data["summary"]["interviews_total"], 1)
 
+    def test_hot_reload_llm_config_preserves_key_and_masks(self) -> None:
+        from src.llm.client import load_llm_config, save_llm_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp) / "runs"
+            cfg1 = save_llm_config(
+                runs_root,
+                {
+                    "base_url": "https://api.deepseek.com/",
+                    "api_key": "sk-test1234567890abcd",
+                    "extractor_model": "deepseek-v4-flash",
+                    "verifier_model": "deepseek-v4-pro",
+                },
+            )
+            self.assertEqual(cfg1.base_url, "https://api.deepseek.com")
+            pub = cfg1.to_public_dict()
+            self.assertTrue(pub["has_api_key"])
+            self.assertNotIn("api_key", pub)
+            self.assertEqual(pub["api_key_masked"], "sk-tes...abcd")
+
+            # Updating model with blank api_key must preserve existing key
+            cfg2 = save_llm_config(runs_root, {"extractor_model": "deepseek-v4-pro", "api_key": ""})
+            self.assertEqual(cfg2.api_key, "sk-test1234567890abcd")
+            self.assertEqual(load_llm_config(runs_root).extractor_model, "deepseek-v4-pro")
+
 
 if __name__ == "__main__":
     unittest.main()

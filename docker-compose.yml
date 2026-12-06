@@ -13,6 +13,10 @@ services:
       # 建议在服务器 .env 中配置登录账号密码，留空则不启用 Basic Auth
       WORKBENCH_USER: "${WORKBENCH_USER:-}"
       WORKBENCH_PASSWORD: "${WORKBENCH_PASSWORD:-}"
+      LLM_BASE_URL: "${LLM_BASE_URL:-https://api.deepseek.com}"
+      LLM_API_KEY: "${LLM_API_KEY:-}"
+      LLM_EXTRACTOR_MODEL: "${LLM_EXTRACTOR_MODEL:-deepseek-v4-flash}"
+      LLM_VERIFIER_MODEL: "${LLM_VERIFIER_MODEL:-deepseek-v4-pro}"
     volumes:
       # 宿主机原始语料目录（支持网页上传新自传/访谈到 uploaded_books / uploaded_interviews）
       - "${HOST_DATASETS_DIR:-/data/datasets}:/data/datasets"
