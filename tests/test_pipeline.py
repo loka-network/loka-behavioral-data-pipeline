@@ -124,6 +124,43 @@ class PipelinePhase1Tests(unittest.TestCase):
         pp = format_samples_for_training(samples, fmt="paper_prompt")
         self.assertIn("TASK: action", pp[0]["prompt"])
 
+    def test_workbench_basic_auth_and_health(self) -> None:
+        import base64
+        import io
+        from email.message import Message
+        from src.web.server import make_handler
+
+        def dispatch_get(handler_cls: type, path: str, headers: dict[str, str] | None = None) -> tuple[int, bytes]:
+            h = handler_cls.__new__(handler_cls)
+            h.path = path
+            h.headers = Message()
+            for k, v in (headers or {}).items():
+                h.headers[k] = v
+            h.wfile = io.BytesIO()
+            captured: list[int] = []
+            h.send_response = lambda code, *a, **kw: captured.append(int(code))
+            h.send_header = lambda *a, **kw: None
+            h.end_headers = lambda: None
+            h.do_GET()
+            return captured[0], h.wfile.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp) / "runs"
+            seed_demo_b001(runs_root)
+            handler_cls = make_handler(runs_root=runs_root, auth_user="admin", auth_password="secret")
+
+            status, body = dispatch_get(handler_cls, "/health")
+            self.assertEqual(status, 200)
+            self.assertIn(b'"ok"', body)
+
+            status, _ = dispatch_get(handler_cls, "/api/overview")
+            self.assertEqual(status, 401)
+
+            tok = base64.b64encode(b"admin:secret").decode("ascii")
+            status, body = dispatch_get(handler_cls, "/api/overview", {"Authorization": f"Basic {tok}"})
+            self.assertEqual(status, 200)
+            self.assertIn(b"demo_B001_P001", body)
+
 
 if __name__ == "__main__":
     unittest.main()

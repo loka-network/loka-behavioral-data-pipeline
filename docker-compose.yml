@@ -1,0 +1,20 @@
+services:
+  workbench:
+    build: .
+    container_name: behavioral-data-pipeline
+    restart: unless-stopped
+    ports:
+      - "${WORKBENCH_PORT:-8000}:8000"
+    environment:
+      WORKBENCH_HOST: "0.0.0.0"
+      WORKBENCH_PORT: "8000"
+      DATASETS_ROOT: "/data/datasets"
+      RUNS_ROOT: "/data/runs"
+      # 建议在服务器 .env 中配置登录账号密码，留空则不启用 Basic Auth
+      WORKBENCH_USER: "${WORKBENCH_USER:-}"
+      WORKBENCH_PASSWORD: "${WORKBENCH_PASSWORD:-}"
+    volumes:
+      # 宿主机原始语料目录（只读挂载）
+      - "${HOST_DATASETS_DIR:-/data/datasets}:/data/datasets:ro"
+      # 宿主机流水线产物与筛选目录（持久化读写）
+      - "${HOST_RUNS_DIR:-./runs}:/data/runs"

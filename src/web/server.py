@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import hmac
 import json
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,10 +71,39 @@ def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
     return out
 
 
-def make_handler(runs_root: Path, datasets_root: Path = DEFAULT_DATASETS_ROOT) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    runs_root: Path,
+    datasets_root: Path = DEFAULT_DATASETS_ROOT,
+    auth_user: str | None = None,
+    auth_password: str | None = None,
+) -> type[BaseHTTPRequestHandler]:
+    auth_enabled = bool(auth_user and auth_password)
+    expected_token = (
+        base64.b64encode(f"{auth_user}:{auth_password}".encode("utf-8")).decode("ascii")
+        if auth_enabled
+        else ""
+    )
+
     class WorkbenchHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
             return
+
+        def _check_auth(self) -> bool:
+            if not auth_enabled:
+                return True
+            header = self.headers.get("Authorization", "")
+            if header.startswith("Basic "):
+                token = header[6:].strip()
+                if hmac.compare_digest(token, expected_token):
+                    return True
+            self.send_response(HTTPStatus.UNAUTHORIZED)
+            self.send_header("WWW-Authenticate", 'Basic realm="Behavioral Data Pipeline Workbench"')
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            body = b'{"error":"unauthorized"}'
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return False
 
         def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -98,6 +129,13 @@ def make_handler(runs_root: Path, datasets_root: Path = DEFAULT_DATASETS_ROOT) -
             parsed = urlparse(self.path)
             path = parsed.path
             qs = parse_qs(parsed.query)
+
+            if path == "/health":
+                self._send_json({"status": "ok"})
+                return
+
+            if not self._check_auth():
+                return
 
             if path == "/" or path == "/index.html":
                 idx = STATIC_DIR / "index.html"
@@ -184,6 +222,8 @@ def make_handler(runs_root: Path, datasets_root: Path = DEFAULT_DATASETS_ROOT) -
             self._send_json({"error": "not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._check_auth():
+                return
             parsed = urlparse(self.path)
             path = parsed.path
 
@@ -257,12 +297,20 @@ def run_server(
     port: int = 8000,
     runs_root: Path | None = None,
     datasets_root: Path = DEFAULT_DATASETS_ROOT,
+    auth_user: str | None = None,
+    auth_password: str | None = None,
 ) -> None:
     if runs_root is None:
         runs_root = Path(__file__).resolve().parent.parent.parent / "runs"
-    handler = make_handler(runs_root=runs_root, datasets_root=datasets_root)
+    handler = make_handler(
+        runs_root=runs_root,
+        datasets_root=datasets_root,
+        auth_user=auth_user,
+        auth_password=auth_password,
+    )
     server = ThreadingHTTPServer((host, port), handler)
-    print(f"Behavioral Data Pipeline Workbench running at http://{host}:{port}")
+    auth_note = " (Basic Auth enabled)" if (auth_user and auth_password) else ""
+    print(f"Behavioral Data Pipeline Workbench running at http://{host}:{port}{auth_note}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
