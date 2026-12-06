@@ -1,4 +1,4 @@
-"""Populate verified Stage 2-8 pilot artifacts for Autobiography of Z. S. Hastings."""
+"""Populate verified pure-English Stage 2-8 pilot artifacts for Autobiography of Z. S. Hastings."""
 
 from __future__ import annotations
 
@@ -96,13 +96,12 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
     if not (run_dir / "01_segments.jsonl").exists():
         raise FileNotFoundError(f"Run Stage 0-1 first for {RUN_ID}")
 
-    # Update 00_source.json with verified birth_year (1838)
     src = json.loads((run_dir / "00_source.json").read_text(encoding="utf-8"))
     src["subject"]["birth_year"] = 1838
     src["subject"]["display_name"] = "Zachariah Simpson (Z. S.) Hastings"
     _write_json(run_dir / "00_source.json", src)
 
-    # ---------------- Stage 2: Temporal Mentions & Life Stages ----------------
+    # ---------------- Stage 2: Temporal Mentions & Life Stages (Pure English) ----------------
     mentions = [
         {
             "person_id": PERSON_ID,
@@ -265,7 +264,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         {
             "person_id": PERSON_ID,
             "stage_id": "LS01",
-            "name": "印第安纳童年与求学",
+            "name": "Childhood and Schooling in Indiana",
             "start_time_id": "T1838",
             "end_time_id": "T1855",
             "age_range": {"min": 0, "max": 16},
@@ -277,7 +276,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         {
             "person_id": PERSON_ID,
             "stage_id": "LS02",
-            "name": "青年执教与传道起步（印第安纳/密苏里）",
+            "name": "Early Teaching and Ministry (Indiana and Missouri)",
             "start_time_id": "T1855",
             "end_time_id": "T1867A",
             "age_range": {"min": 17, "max": 28},
@@ -289,7 +288,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         {
             "person_id": PERSON_ID,
             "stage_id": "LS03",
-            "name": "迁居堪萨斯、成家务农与公职",
+            "name": "Kansas Settlement, Marriage, Farming, and Public Office",
             "start_time_id": "T1867A",
             "end_time_id": "T1894",
             "age_range": {"min": 29, "max": 55},
@@ -302,7 +301,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         {
             "person_id": PERSON_ID,
             "stage_id": "LS04",
-            "name": "迁居 Effingham 与晚年退休",
+            "name": "Effingham Relocation and Later Retirement",
             "start_time_id": "T1894",
             "end_time_id": None,
             "age_range": {"min": 56, "max": 70},
@@ -314,9 +313,8 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
     ]
     _write_jsonl(run_dir / "02_life_stages.jsonl", life_stages)
 
-    # ---------------- Stage 3: Experience & Decision Events ----------------
+    # ---------------- Stage 3: Experience & Decision Events (Pure English) ----------------
     events = [
-        # Experience events for prior history
         {
             "person_id": PERSON_ID,
             "event_id": "E_EXP_01",
@@ -325,9 +323,9 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "experience",
             "domain": "education",
             "behavior_categories": ["career_behavior", "learning_behavior"],
-            "behavior_subcategories": {"career_behavior": ["就业"], "learning_behavior": ["学习"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "17岁主动考取县教师执照并赴密苏里执教，就读Trenton浸信会学院一年，并立志从此遵循信仰传道。",
+                "situation": "At age 17, obtained a county teaching license, taught in Missouri, attended Baptist College in Trenton for one year, and resolved to follow Christian faith and begin preaching.",
                 "context": {},
                 "constraints": {},
                 "internal_state": {},
@@ -350,9 +348,9 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "community",
             "behavior_categories": ["identity_related_behavior", "risk_taking_behavior"],
-            "behavior_subcategories": {"identity_related_behavior": ["价值观选择"], "risk_taking_behavior": ["不确定性决策"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1860年11月6日美国总统大选，南北分裂与战争迫在眉睫，四位候选人（Lincoln, Douglas, Breckenridge, Bell）参选，兄长选择投票给 Bell。",
+                "situation": "On November 6, 1860, facing the threat of an impending civil war, the subject went to vote in the U.S. presidential election among four candidates (Lincoln, Douglas, Breckenridge, and Bell), while his brother voted for Bell.",
                 "context": {"counterparty_role": "family_member", "power_asymmetry": None, "social_pressure": None},
                 "constraints": {"delivery_deadline": "1860-11-06", "career_risk": None, "safety_risk": True, "ethical_violation": None},
                 "internal_state": {"emotion": None, "financial_pressure": None, "perceived_risk": "impending war"},
@@ -362,24 +360,24 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
                     {"option_id": "breckenridge", "text": "Vote for J. B. Breckenridge"},
                     {"option_id": "bell", "text": "Vote for John Bell"},
                 ],
-                "perception": "战争迫在眉睫，需要选出最有可能避免战争的候选人。",
+                "perception": "War was impending and the election choice could affect whether the country avoided war.",
                 "evidence": [
                     {"segment_id": "SEG0098", "quote": "The candidates were A. Lincoln, S. A. Douglas, J. B. Breckenridge and John Bell."},
                     {"segment_id": "SEG0098", "quote": "Brother voted for Bell for he thought Bell was the only one that would save the union."},
                 ],
             },
             "decision": {
-                "action": "在公开窗口投票给 Stephen A. Douglas",
+                "action": "Voted publicly for Stephen A. Douglas at the schoolhouse election window.",
                 "chosen_option_id": "douglas",
-                "reported_motivations": ["认为 Douglas 当选能够避免迫在眉睫的战争"],
+                "reported_motivations": ["Thought Stephen A. Douglas's election would save the country from the impending war"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [{"segment_id": "SEG0098", "quote": "I voted for Douglas because I thought his election would save from the impending war."}],
             },
             "post_decision": {
-                "outcome": "此后下一次总统大选转而投票给 Abraham Lincoln。",
+                "outcome": "In the subsequent presidential election, he voted for Abraham Lincoln.",
                 "outcome_time_id": "T1865",
-                "reflection": "自述至今仍认同 Lincoln 所秉持的黄金法则等原则。",
+                "reflection": "Later stated he still aligned with Abraham Lincoln's principles, including the Golden Rule.",
                 "relationship_impact": None,
                 "career_outcome": None,
                 "evidence": [{"segment_id": "SEG0098", "quote": "The next president I voted for was Abraham Lincoln."}],
@@ -393,9 +391,9 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "experience",
             "domain": "community",
             "behavior_categories": ["career_behavior", "identity_related_behavior"],
-            "behavior_subcategories": {"career_behavior": ["职业选择"], "identity_related_behavior": ["信念"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1861年8月6日正式受按立为基督教传道人，南北战争打断其赴 Bethany 大学深造的计划，此后回到印第安纳边教书边传道并当选县教师协会主席。",
+                "situation": "Ordained to the Christian ministry on August 6, 1861; the Civil War interrupted plans to attend Bethany University, after which he taught and preached in Daviess County, Indiana, and was chosen President of the County Teachers Association.",
                 "context": {},
                 "constraints": {},
                 "internal_state": {},
@@ -417,26 +415,26 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "community",
             "behavior_categories": ["self_regulation_behavior"],
-            "behavior_subcategories": {"self_regulation_behavior": ["放弃"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "在印第安纳 Washington 镇寄宿期间，房东捕获九只鹌鹑做成馅饼后，将剩菜连续端上晚餐桌近一周。",
+                "situation": "While living at a boarding house in Washington, Indiana, the host caught nine quails and served the leftover quail pot-pie for dinner for nearly an entire week.",
                 "context": {"counterparty_role": "landlord", "power_asymmetry": None, "social_pressure": None},
                 "constraints": {"delivery_deadline": None, "career_risk": None, "safety_risk": None, "ethical_violation": None},
-                "internal_state": {"emotion": "厌烦（very tired of pot-pie）", "financial_pressure": None, "perceived_risk": None},
+                "internal_state": {"emotion": "very tired of pot-pie", "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [],
                 "perception": None,
                 "evidence": [{"segment_id": "SEG0126", "quote": "The remnants of that pot-pie left over, served for dinner more or less for nearly a week until I became very tired of pot-pie."}],
             },
             "decision": {
-                "action": "更换寄宿处，搬到一位退休老农夫妇家寄宿",
+                "action": "Changed his boarding place and moved to board with a retired Hoosier farmer and his wife.",
                 "chosen_option_id": None,
-                "reported_motivations": ["连续近一周吃剩鹌鹑馅饼感到非常厌烦"],
+                "reported_motivations": ["Became very tired of eating leftover quail pot-pie for nearly a week"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [{"segment_id": "SEG0126", "quote": "And so changed my boarding place and boarded with an old, well-to-do retired Hoosier farmer and his wife."}],
             },
             "post_decision": {
-                "outcome": "新房东太太厨艺极佳，寄宿体验大为改善。",
+                "outcome": "The new host's wife proved to be an excellent cook.",
                 "outcome_time_id": "T1865",
                 "reflection": None,
                 "relationship_impact": None,
@@ -452,29 +450,29 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "family",
             "behavior_categories": ["relationship_behavior", "career_behavior"],
-            "behavior_subcategories": {"relationship_behavior": ["家庭"], "career_behavior": ["职业选择"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1867年传主在印第安纳事业顺利、朋友众多，几乎放弃去堪萨斯的念头，但已在堪萨斯的母亲、两位兄弟和两位姐妹恳求他无论如何前去探望。",
-                "context": {"counterparty_role": "family_member", "power_asymmetry": None, "social_pressure": "母亲和四位兄妹恳切请求前往探望"},
-                "constraints": {"delivery_deadline": None, "career_risk": "可能离开发展良好的印第安纳朋友圈与工作基础", "safety_risk": None, "ethical_violation": None},
+                "situation": "In 1867, the subject was doing well and had many friends in Indiana and had nearly abandoned the idea of going to Kansas, but his mother, two brothers, and two sisters already living in Kansas pleaded with him to visit them.",
+                "context": {"counterparty_role": "family_member", "power_asymmetry": None, "social_pressure": "Mother, two brothers, and two sisters pleaded with him to visit"},
+                "constraints": {"delivery_deadline": None, "career_risk": "Leaving a successful work and social base in Indiana", "safety_risk": None, "ethical_violation": None},
                 "internal_state": {"emotion": None, "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [
-                    {"option_id": "stay_indiana", "text": "留在印第安纳放弃赴堪萨斯"},
-                    {"option_id": "visit_kansas", "text": "动身前往堪萨斯探望家人"},
+                    {"option_id": "stay_indiana", "text": "Remain in Indiana and abandon the trip to Kansas"},
+                    {"option_id": "visit_kansas", "text": "Travel to Kansas to visit his family"},
                 ],
                 "perception": None,
                 "evidence": [{"segment_id": "SEG0132", "quote": "I was doing so well and had so many friends in Indiana that I had about abandoned the idea of going to Kansas, but mother, two of my brothers and my two sisters, were already in Kansas and were pleading with me to visit them at any rate."}],
             },
             "decision": {
-                "action": "1867年7月初乘火车和轮船前往堪萨斯 Leavenworth 探望家人",
+                "action": "Took a train from Washington, Indiana to St. Louis and a steamer to Leavenworth, Kansas in early July 1867.",
                 "chosen_option_id": "visit_kansas",
-                "reported_motivations": ["回应已在堪萨斯的母亲和兄妹们的恳切请求"],
+                "reported_motivations": ["Mother, two brothers, and two sisters in Kansas were pleading with him to visit them"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [{"segment_id": "SEG0132", "quote": "So about the first of July, 1867 I took a train from Washington, Indiana, to St. Louis, Mo, and from there I boarded a steamer for Leavenworth, Kansas, where I landed on the tenth of July, 1867."}],
             },
             "post_decision": {
-                "outcome": "抵达堪萨斯并很快作为年轻传道人受到当地人欢迎。",
+                "outcome": "Arrived in Kansas and soon became known locally as a young preacher.",
                 "outcome_time_id": "T1867B",
                 "reflection": None,
                 "relationship_impact": None,
@@ -490,10 +488,10 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "workplace",
             "behavior_categories": ["career_behavior", "social_behavior"],
-            "behavior_subcategories": {"career_behavior": ["职业选择"], "social_behavior": ["合作"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "抵达堪萨斯后，许多新结识的朋友热情挽留传主留下教书与传道，其中 Charley Spencer 为其争取到了比印第安纳更高薪资的学校教职。",
-                "context": {"counterparty_role": "community_leader", "power_asymmetry": None, "social_pressure": "众多新朋友热情挽留"},
+                "situation": "After arriving in Kansas, many new friends solicited him to stay to teach and preach, and Charley Spencer secured a school position for him at a larger salary than he had earned in Indiana.",
+                "context": {"counterparty_role": "community_leader", "power_asymmetry": None, "social_pressure": "Many new friends earnestly solicited him to stay"},
                 "constraints": {"delivery_deadline": None, "career_risk": None, "safety_risk": None, "ethical_violation": None},
                 "internal_state": {"emotion": None, "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [],
@@ -504,19 +502,19 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
                 ],
             },
             "decision": {
-                "action": "同意至少在堪萨斯留任一年，同时教书和传道",
+                "action": "Agreed to stay in Kansas to teach and preach for at least one year.",
                 "chosen_option_id": None,
-                "reported_motivations": ["新朋友们的热情挽留以及当地提供的更高教职薪资"],
+                "reported_motivations": ["Many new friends in Kansas solicited him to stay, with a school secured at a larger salary than in Indiana"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [{"segment_id": "SEG0136", "quote": "So many new friends in Kansas came about me soliciting me to stay, and teach and preach, that I agreed to do so for one year at least."}],
             },
             "post_decision": {
-                "outcome": "自此长期扎根堪萨斯教书、传道并成家。",
+                "outcome": "Settled in Kansas long-term and later taught five years at Farmington at $65 per month.",
                 "outcome_time_id": "T1870",
                 "reflection": None,
                 "relationship_impact": None,
-                "career_outcome": "随后在 Farmington 执教五年，月薪升至65美元",
+                "career_outcome": "Continued teaching for five years at $65/month in Farmington",
                 "evidence": [{"segment_id": "SEG0156", "quote": "So I accepted the work and continued it for five years at an advanced salary of sixty-five dollars per month."}],
             },
         },
@@ -528,15 +526,15 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "community",
             "behavior_categories": ["authority_behavior", "self_regulation_behavior"],
-            "behavior_subcategories": {"authority_behavior": ["反抗"], "self_regulation_behavior": ["坚持"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "周六傍晚赴 North Cedar 传道时，院子里聚满听众，但校舍大门被校董锁住并拒绝为传主开门；附近一位老信徒提出欢迎传主借用自家房屋布道。",
-                "context": {"counterparty_role": "school_trustees", "power_asymmetry": "校董控制校舍使用权", "social_pressure": "院中大群听众正在等候"},
+                "situation": "On a Saturday evening at North Cedar, a large crowd waited in the yard to hear him preach, but the schoolhouse door was locked and the trustees refused to open it; an older disciple living nearby offered his house for preaching.",
+                "context": {"counterparty_role": "school_trustees", "power_asymmetry": "Trustees controlled access to the schoolhouse", "social_pressure": "Large crowd waiting in the yard"},
                 "constraints": {"delivery_deadline": None, "career_risk": None, "safety_risk": None, "ethical_violation": None},
                 "internal_state": {"emotion": None, "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [
-                    {"option_id": "cancel", "text": "放弃本次布道"},
-                    {"option_id": "relocate_to_house", "text": "带领听众前往附近老信徒家中布道"},
+                    {"option_id": "cancel", "text": "Cancel the sermon after being locked out"},
+                    {"option_id": "relocate_to_house", "text": "Invite the crowd to the nearby disciple's house and preach there"},
                 ],
                 "perception": None,
                 "evidence": [
@@ -545,7 +543,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
                 ],
             },
             "decision": {
-                "action": "号召院中听众跟随自己前往附近老信徒家中照常布道",
+                "action": "Invited the waiting crowd to follow him to the nearby disciple's house and preached there.",
                 "chosen_option_id": "relocate_to_house",
                 "reported_motivations": [],
                 "action_evidence_type": "explicit",
@@ -553,7 +551,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
                 "evidence": [{"segment_id": "SEG0148", "quote": "I said to the crowd, “If you will follow me over there, I will preach.” Nearly everyone followed."}],
             },
             "post_decision": {
-                "outcome": "次日早晨校舍大门敞开欢迎传主布道，此后屡获邀请返回。",
+                "outcome": "The next morning the schoolhouse door was opened wide for him to preach, and he was invited back repeatedly.",
                 "outcome_time_id": "T1868",
                 "reflection": None,
                 "relationship_impact": None,
@@ -569,9 +567,9 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "experience",
             "domain": "workplace",
             "behavior_categories": ["ethical_behavior", "career_behavior"],
-            "behavior_subcategories": {"ethical_behavior": ["诚信"], "career_behavior": ["职业选择"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1870年成家并育有四子，1873年辞去教职专职务农与传道；因不愿充当不良意义上的政客而在学监竞选中落选，却在1875年秋被提名并当选堪萨斯州众议员，任教育委员会主席并投下早期禁酒令赞成票。",
+                "situation": "Married Rosetta Butler in 1870, quit teaching in 1873 to farm and preach; was turned down for school superintendent because he refused to act as a politician in the bad sense, then was nominated and elected Kansas State Representative in fall 1875.",
                 "context": {},
                 "constraints": {},
                 "internal_state": {},
@@ -594,31 +592,31 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "family",
             "behavior_categories": ["relationship_behavior", "identity_related_behavior"],
-            "behavior_subcategories": {"relationship_behavior": ["家庭"], "identity_related_behavior": ["价值观选择"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1876年堪萨斯州议会休会时，所有议员都获邀参加一次免费的落基山游览旅行。",
+                "situation": "At the close of the 1876 Kansas legislative session, a free excursion to the Rocky Mountains was offered to all members of the legislature.",
                 "context": {"counterparty_role": "legislature", "power_asymmetry": None, "social_pressure": None},
                 "constraints": {"delivery_deadline": None, "career_risk": None, "safety_risk": None, "ethical_violation": None},
-                "internal_state": {"emotion": "急切想回家（anxious to go home）", "financial_pressure": None, "perceived_risk": None},
+                "internal_state": {"emotion": "anxious to go home", "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [
-                    {"option_id": "join_excursion", "text": "参加免费的落基山议员游览"},
-                    {"option_id": "return_home", "text": "谢绝游览直接回家陪伴妻儿"},
+                    {"option_id": "join_excursion", "text": "Join the free Rocky Mountains excursion with other legislators"},
+                    {"option_id": "return_home", "text": "Decline the excursion and return home to his family"},
                 ],
                 "perception": None,
                 "evidence": [{"segment_id": "SEG0195", "quote": "At the close of the legislature a free excursion to the Rocky Mountains was offered to all the members"}],
             },
             "decision": {
-                "action": "谢绝免费的落基山游览，直接回家",
+                "action": "Declined the free Rocky Mountains excursion and went home.",
                 "chosen_option_id": "return_home",
-                "reported_motivations": ["急切想回家陪伴深爱的妻子和四个年幼的儿子"],
+                "reported_motivations": ["Anxious to go home to a loved wife and four little boys"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [{"segment_id": "SEG0195", "quote": "but I declined to go, for I was anxious to go home to a loved wife and four little boys whose names I remember were Harry, Paul, Otho and Wiley."}],
             },
             "post_decision": {
-                "outcome": "1876年3月27日遭遇生平最大暴风雪，参加游览的议员被困落基山多日，传主庆幸自己没有去。",
+                "outcome": "On March 27, 1876, a massive snowstorm snowbound the excursionists in the Rocky Mountains for many days.",
                 "outcome_time_id": "T1876",
-                "reflection": "事后感到十分庆幸没有参加此次游览。",
+                "reflection": "Later felt truly glad he did not go on the excursion.",
                 "relationship_impact": None,
                 "career_outcome": None,
                 "evidence": [{"segment_id": "SEG0195", "quote": "The way it turned out I was truly glad that I did not go to the excursion, for at that time, on the 27th day of March, 1876, there fell the greatest snow-storm I ever saw in all my life. And the excursionists were snowbound in the Rocky Mountains many days."}],
@@ -632,23 +630,23 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "family",
             "behavior_categories": ["economic_behavior", "relationship_behavior"],
-            "behavior_subcategories": {"economic_behavior": ["投资"], "relationship_behavior": ["家庭"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1894年秋传主当选 Atchison 县高中校董兼董事会秘书，此时家中仍有三个子女（Clara, Edith, Milo）在家就学，需要权衡继续留在 Farmington 130英亩农场还是搬往 Effingham。",
+                "situation": "In fall 1894, elected trustee and secretary of the Atchison County High School Board, with three younger children (Clara, Edith, Milo) still at home needing schooling while living on the 130-acre Farmington farm.",
                 "context": {"counterparty_role": "family_member", "power_asymmetry": None, "social_pressure": None},
                 "constraints": {"delivery_deadline": None, "career_risk": None, "safety_risk": None, "ethical_violation": None},
                 "internal_state": {"emotion": None, "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [],
-                "perception": "Effingham 镇风气文明、乡村风景优美，且享有县高中的教育优势。",
+                "perception": "Effingham offered civic quality, natural beauty, and direct access to the county high school.",
                 "evidence": [
                     {"segment_id": "SEG0211", "quote": "In the fall of 1894 I was elected a trustee of the Atchison county High School, and made secretary of the Board"},
                     {"segment_id": "SEG0211", "quote": "At this time only three of our children were at home, Clara, Edith and Milo."},
                 ],
             },
             "decision": {
-                "action": "以5,500美元出售 Farmington 的130英亩农场，以4,600美元购入 Effingham 东侧80英亩农场并于1895年3月1日迁居",
+                "action": "Sold the 130-acre Farmington farm for $5,500, bought an 80-acre farm east of Effingham for $4,600, and moved there on March 1, 1895.",
                 "chosen_option_id": None,
-                "reported_motivations": ["小镇的文明风气", "乡村的优美环境", "县高中的教育优势"],
+                "reported_motivations": ["The civility of the town", "The beauty of the country", "The advantage of the High School"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [
@@ -657,7 +655,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
                 ],
             },
             "post_decision": {
-                "outcome": "家中三个孩子此后均顺利从县高中毕业并进入大学深造；传主也在 Effingham 组建了新的基督教会。",
+                "outcome": "All three remaining children graduated from the County High School and went on to university/college.",
                 "outcome_time_id": "T1894",
                 "reflection": None,
                 "relationship_impact": None,
@@ -673,12 +671,12 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "event_type": "decision",
             "domain": "family",
             "behavior_categories": ["economic_behavior", "relationship_behavior"],
-            "behavior_subcategories": {"economic_behavior": ["消费"], "relationship_behavior": ["家庭"]},
+            "behavior_subcategories": {},
             "pre_decision": {
-                "situation": "1905年幼女 Clara 出嫁后所有子女全部离家，老伴二人面对空荡荡的长餐桌倍感孤单，传主也年近七十步入退休阶段。",
+                "situation": "After their youngest daughter Clara married in June 1905, all children had left home and the aging couple felt lonesome sitting alone at their farm dining table.",
                 "context": {"counterparty_role": "spouse", "power_asymmetry": None, "social_pressure": None},
                 "constraints": {"delivery_deadline": None, "career_risk": None, "safety_risk": None, "ethical_violation": None},
-                "internal_state": {"emotion": "孤单（lonesome）", "financial_pressure": None, "perceived_risk": None},
+                "internal_state": {"emotion": "lonesome", "financial_pressure": None, "perceived_risk": None},
                 "alternatives": [],
                 "perception": None,
                 "evidence": [
@@ -687,29 +685,28 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
                 ],
             },
             "decision": {
-                "action": "将农场住宅置换成 Effingham 镇内住宅，并于1907年9月19日搬入退休安居",
+                "action": "Exchanged their farm home for a house in town in Effingham and moved there on September 19, 1907.",
                 "chosen_option_id": None,
-                "reported_motivations": ["子女全部离家后的孤单感"],
+                "reported_motivations": ["Lonesomeness after all children had left the farm home"],
                 "action_evidence_type": "explicit",
                 "motivation_evidence_type": "self_reported",
                 "evidence": [{"segment_id": "SEG0229", "quote": "In our lonesomeness we exchanged our farm home for a home in Effingham, and moved to it September 19th, 1907."}],
             },
             "post_decision": {
-                "outcome": "定居 Effingham 镇内休养晚年。",
+                "outcome": "Settled peacefully in Effingham in retirement.",
                 "outcome_time_id": "T1907",
                 "reflection": None,
                 "relationship_impact": None,
-                "career_outcome": "70岁退休",
+                "career_outcome": "Retired at age 70",
                 "evidence": [{"segment_id": "SEG0229", "quote": "And here I rest, trusting and hoping in God."}],
             },
         },
     ]
     _write_jsonl(run_dir / "03_events.jsonl", events)
 
-    # ---------------- Stage 4A: Rolling Temporal Profiles (Strict Cutoff) ----------------
-    # Profile 1: Age 22, before E01 (1860 election)
+    # ---------------- Stage 4A: Rolling Temporal Profiles (Pure English) ----------------
     d22 = _base_dimensions()
-    d22["demographics"].update({"age": 22, "education": "Attended Baptist College in Trenton (1 year)", "occupation": "Public school teacher & young preacher"})
+    d22["demographics"].update({"age": 22, "education": "Attended Baptist College in Trenton (1 year)", "occupation": "Public school teacher and young preacher"})
     d22["moral_values"]["rule_orientation"] = "Committed to obeying God and Biblical teachings"
     d22["personal_values"]["family"] = "Raised in a devout seven-child family valuing school and church"
     d22["life_goals"]["career"] = "Teach school and preach the Gospel"
@@ -759,7 +756,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             "life_stage_attributes": [
                 {
                     "key": "demographics.occupation",
-                    "value": "Public school teacher & young preacher",
+                    "value": "Public school teacher and young preacher",
                     "evidence_type": "explicit_statement",
                     "confidence": "high",
                     "evidence_event_ids": ["E_EXP_01"],
@@ -782,9 +779,8 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         "changes": [],
     }
 
-    # Profile 2: Age 29, before E03 (1867 Kansas trip)
     d29 = deepcopy(d22)
-    d29["demographics"].update({"age": 29, "occupation": "Ordained minister, County Teachers Association President & first assistant principal"})
+    d29["demographics"].update({"age": 29, "occupation": "Ordained minister, County Teachers Association President, and first assistant principal"})
     d29["social_relationships"]["workplace"] = "Popular teacher with strong community and peer support in Indiana"
     d29["emotional_patterns"]["coping_with_setbacks"] = "Accepts war disrupting university plans without complaining, trusting Providence"
     d29["behavioral_patterns"]["conditional_rules"] = [
@@ -859,9 +855,8 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         ],
     }
 
-    # Profile 3: Age 38, before E06 (1876 Rocky Mountains excursion decline)
     d38 = deepcopy(d29)
-    d38["demographics"].update({"age": 38, "occupation": "Farmer, Sunday preacher & Kansas State Representative"})
+    d38["demographics"].update({"age": 38, "occupation": "Farmer, Sunday preacher, and Kansas State Representative"})
     d38["moral_values"]["integrity"] = "Refuses to act as a politician in the bad sense; supports temperance resolutions"
     d38["personal_values"]["family"] = "Deeply devoted to wife Rosetta and young children; calls family years the happiest period of life"
     d38["social_relationships"]["intimate"] = "Married to Rosetta Butler since June 28, 1870"
@@ -945,9 +940,8 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         ],
     }
 
-    # Profile 4: Age 56, before E07 (1894 Effingham farm move)
     d56 = deepcopy(d38)
-    d56["demographics"].update({"age": 56, "occupation": "Farmer, preacher & Atchison County High School Trustee/Secretary"})
+    d56["demographics"].update({"age": 56, "occupation": "Farmer, preacher, and Atchison County High School Trustee/Secretary"})
     d56["socioeconomic_state"]["assets"] = "130-acre farm east of Farmington, Kansas"
     d56["social_relationships"]["family"] = "Three older sons independent; three younger children (Clara, Edith, Milo) still at home"
     d56["life_goals"]["family"] = "Provide strong high school and higher education environment for remaining children"
@@ -1000,9 +994,8 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         ],
     }
 
-    # Profile 5: Age 69, before E08 (1907 retirement move into town)
     d69 = deepcopy(d56)
-    d69["demographics"].update({"age": 69, "occupation": "Aging farmer & semi-retired preacher"})
+    d69["demographics"].update({"age": 69, "occupation": "Aging farmer and semi-retired preacher"})
     d69["socioeconomic_state"]["assets"] = "80-acre farm east of Effingham"
     d69["social_relationships"]["family"] = "Empty nest; all surviving children married or living away after Clara's 1905 marriage"
 
@@ -1100,7 +1093,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
             )
     _write_jsonl(run_dir / "04b_labels.jsonl", labels)
 
-    # ---------------- Stage 5: Training Samples (Leakage-Stripped) ----------------
+    # ---------------- Stage 5: Training Samples (Pure English, Leakage-Stripped) ----------------
     event_to_profile = {
         "E01": p22,
         "E02": p29,
@@ -1119,12 +1112,21 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         compact: dict[str, Any] = {}
         for k, v in (prof.get("dimensions") or {}).items():
             if isinstance(v, dict):
-                non_null = {sk: sv for sk, sv in v.items() if sv not in (None, [], {}) and not (isinstance(sv, dict) and all(x is None for x in sv.values()))}
+                non_null = {
+                    sk: sv
+                    for sk, sv in v.items()
+                    if sv not in (None, [], {}) and not (isinstance(sv, dict) and all(x is None for x in sv.values()))
+                }
                 if non_null:
                     compact[k] = non_null
         return compact
 
     samples: list[dict[str, Any]] = []
+    q_map = {
+        "action": "What action did the subject actually take in this situation?",
+        "motivation": "What motivation did the subject explicitly report for this choice?",
+        "preference": "Which of the available options did the subject choose?",
+    }
     for lbl in labels:
         ev = events_by_id[lbl["event_id"]]
         prof = event_to_profile[lbl["event_id"]]
@@ -1139,15 +1141,9 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         if lbl["task"] != "motivation" and pre.get("perception"):
             scen["perception"] = pre["perception"]
         if lbl["task"] == "motivation":
-            # Strip perceived_risk to avoid motivation leakage
             if isinstance(scen.get("internal_state"), dict):
                 scen["internal_state"]["perceived_risk"] = None
 
-        q_map = {
-            "action": "在该情境下，传主实际采取了什么行动？",
-            "motivation": "传主明确说明自己为什么作出这一选择？",
-            "preference": "在当时已知的备选项中，传主最终选择了哪一项？",
-        }
         samples.append(
             {
                 "sample_id": f"{PERSON_ID}_{lbl['event_id']}_{lbl['task']}",
@@ -1178,7 +1174,7 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
         )
     _write_jsonl(run_dir / "05_samples.jsonl", samples)
 
-    # ---------------- Stage 6: QC & Stage 7/8 Export ----------------
+    # ---------------- Stage 6 & Stage 8 ----------------
     qc = [
         {"sample_id": s["sample_id"], "status": "pass", "issues": [], "reviewer_id": "agent_verifier_v1"}
         for s in samples
@@ -1187,7 +1183,6 @@ def build_hastings_pilot(runs_root: Path) -> dict[str, Any]:
     _write_jsonl(run_dir / "07_augmented.jsonl", [])
     _write_jsonl(run_dir / "08_training_samples.jsonl", samples)
 
-    # Temporal Holdout split: E01-E05 train (1860-1868), E06 validation (1876), E07-E08 test (1894-1907)
     split_map = {
         "E01": "train",
         "E02": "train",

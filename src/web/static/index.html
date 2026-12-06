@@ -216,6 +216,7 @@ const STATE = {
   currentRunId: null,
   currentRun: null,
   currentStageTab: 'stage_1',
+  stage3Filter: 'decision',
   catalogFilter: { tier: 'A_recommended', q: '' },
   exportFormat: 'raw',
   exportData: null,
@@ -588,7 +589,20 @@ function viewStage3(d) {
   if (!d.events.length) {
     return `<div class="card"><p style="color:var(--muted)">尚未运行 Stage 3（决策事件拆解）。</p></div>`;
   }
-  return d.events.map(ev => `
+  const decisionCount = d.events.filter(e => e.event_type === 'decision').length;
+  const shown = STATE.stage3Filter === 'decision'
+    ? d.events.filter(e => e.event_type === 'decision')
+    : d.events;
+  const filterBar = `
+    <div class="card" style="padding:12px 16px;">
+      <div class="toolbar" style="margin-bottom:0;">
+        <strong>事件筛选：</strong>
+        <button class="sm ${STATE.stage3Filter==='decision'?'primary':''}" onclick="STATE.stage3Filter='decision';renderRunDetail(document.getElementById('content'));">只看决策事件 (${decisionCount})</button>
+        <button class="sm ${STATE.stage3Filter==='all'?'primary':''}" onclick="STATE.stage3Filter='all';renderRunDetail(document.getElementById('content'));">全部事件·含普通经历 (${d.events.length})</button>
+        <span style="font-size:12px;color:var(--muted);">提示：普通经历事件仅用于积累历史上下文，无蓝框决策标签</span>
+      </div>
+    </div>`;
+  return filterBar + shown.map(ev => `
     <div class="card">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
         <div>
