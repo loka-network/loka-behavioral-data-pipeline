@@ -243,6 +243,16 @@ class PipelinePhase1Tests(unittest.TestCase):
         self.assertIn(cleaned[0]["quote"], seg_map["SEG001"])
         self.assertEqual(cleaned[0]["quote"], "He said, “I won’t go—because it’s wrong.”")
 
+    def test_age_derivation_and_profile_whitelist(self) -> None:
+        from src.stages.pipeline_runner import ALLOWED_PROFILE_KEYS, _derive_age, _empty_dimensions, _set_nested
+
+        derived = _derive_age({"start": "1860-11-06", "end": "1860-11-06"}, None, birth_year=1838)
+        self.assertEqual(derived, {"min": 22, "max": 22, "basis": "derived"})
+
+        dims = _empty_dimensions()
+        for k in ALLOWED_PROFILE_KEYS:
+            self.assertTrue(_set_nested(dims, k, "test_val"), msg=f"Whitelist key not in dimensions: {k}")
+
 
 if __name__ == "__main__":
     unittest.main()

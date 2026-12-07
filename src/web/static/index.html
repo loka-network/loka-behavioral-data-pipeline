@@ -953,7 +953,7 @@ function viewStage4A(d) {
         <div class="card">
           <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
             <strong>${esc(p.profile_id)}</strong>
-            <span class="badge b-blue">${p.age?.min}岁 · 截点前：${esc(p.cutoff?.target_event_id || p.cutoff?.time_id)}</span>
+            <span class="badge b-blue">${p.age?.min != null ? p.age.min + '岁' : '年龄未知'} · 截点前：${esc(p.cutoff?.target_event_id || p.cutoff?.time_id)}</span>
           </div>
           <div style="font-size:12px;color:var(--muted);margin-bottom:8px;">纳入历史事件：<code>${esc((p.history_event_ids || []).join(', '))}</code></div>
           ${(p.changes && p.changes.length) ? `

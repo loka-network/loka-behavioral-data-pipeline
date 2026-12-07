@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable
@@ -12,6 +13,63 @@ from src.schemas.constants import BEHAVIOR_TAXONOMY, STAGE_FILES
 from src.schemas.validators import validate_run_dir
 
 ProgressCallback = Callable[[str, int, str], None]
+
+_PUNCT_TRANS = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u00a0": " ",
+    }
+)
+
+# Exact schema whitelist for Stage 4A (excluding standardized numeric Big Five scores)
+ALLOWED_PROFILE_KEYS: dict[str, str] = {
+    "demographics.sex": "explicit sex/gender of subject (e.g. 'male', 'female')",
+    "demographics.education": "education level or schools attended up to cutoff",
+    "demographics.occupation": "current occupation or role up to cutoff",
+    "personality.impulsivity": "habitual impulsivity tendency (only if explicitly evidenced)",
+    "personality.self_control": "habitual self-control or discipline pattern",
+    "moral_values.integrity": "honesty, ethical principles, refusal to compromise morals",
+    "moral_values.fairness": "standards of fairness or justice",
+    "moral_values.loyalty": "loyalty to people, causes, or commitments",
+    "moral_values.responsibility": "sense of duty and taking responsibility",
+    "moral_values.rule_orientation": "adherence to rules, laws, or religious/moral codes",
+    "personal_values.freedom": "value placed on independence or autonomy",
+    "personal_values.achievement": "drive for accomplishment or mastery",
+    "personal_values.security": "value placed on safety or stability",
+    "personal_values.family": "importance of family in decisions",
+    "personal_values.wealth": "attitude toward money or wealth",
+    "personal_values.status": "attitude toward prestige or public standing",
+    "cognitive_style.analytical": "habitual analytical reasoning",
+    "cognitive_style.independent_judgment": "forming independent views despite others",
+    "risk_preferences.financial": "financial risk tolerance or aversion",
+    "risk_preferences.career": "career risk tolerance or willingness to relocate/switch jobs",
+    "risk_preferences.social": "willingness to take social/reputational risks",
+    "social_preferences.trust": "tendency to trust others",
+    "social_preferences.cooperation": "preference for collaboration",
+    "decision_style.decision_speed": "typical pace of making decisions",
+    "conflict_style.cooperation": "handling disagreements cooperatively",
+    "conflict_style.competition": "standing firm in conflict",
+    "emotional_patterns.stress_sensitivity": "typical reaction to pressure",
+    "emotional_patterns.emotion_regulation": "how subject regulates emotions",
+    "emotional_patterns.coping_with_setbacks": "how subject copes with loss, war, or failure (resilience)",
+    "motivations.intrinsic": "persistent internal calling or interest",
+    "motivations.extrinsic": "external incentives that motivate subject",
+    "life_goals.career": "stated career or vocational goal at this life stage",
+    "life_goals.family": "stated family goal at this life stage",
+    "life_goals.financial": "stated financial goal at this life stage",
+    "socioeconomic_state.income": "stated salary or income up to cutoff",
+    "socioeconomic_state.assets": "property, farm, or assets owned up to cutoff",
+    "socioeconomic_state.financial_pressure": "ongoing financial burden up to cutoff",
+    "social_relationships.family": "family structure and relationships up to cutoff",
+    "social_relationships.intimate": "marital or romantic relationship status up to cutoff",
+    "social_relationships.workplace": "workplace, community, or peer support relationships",
+    "behavioral_patterns.conditional_rules": "list of {condition, response} habitual rules explicitly stated",
+}
 
 
 def _read_json(path: Path) -> Any:
@@ -102,21 +160,7 @@ def _empty_dimensions() -> dict[str, Any]:
     }
 
 
-_PUNCT_TRANS = str.maketrans(
-    {
-        "\u2018": "'",
-        "\u2019": "'",
-        "\u201c": '"',
-        "\u201d": '"',
-        "\u2013": "-",
-        "\u2014": "-",
-        "\u00a0": " ",
-    }
-)
-
-
 def _norm_with_index_map(text: str) -> tuple[str, list[int]]:
-    """Normalize typography & whitespace while keeping a map back to original indices."""
     norm_chars: list[str] = []
     idx_map: list[int] = []
     prev_space = False
@@ -134,7 +178,6 @@ def _norm_with_index_map(text: str) -> tuple[str, list[int]]:
 
 
 def _snap_verbatim_quote(quote: str, seg_text: str) -> str | None:
-    """Return the exact verbatim substring in seg_text matching quote (tolerant of curly quotes/case/spaces)."""
     q = quote.strip()
     if len(q) >= 2 and q[0] == q[-1] and q[0] in ('"', "'"):
         q = q[1:-1].strip()
@@ -176,7 +219,6 @@ def _filter_verbatim_evidence(
             if snapped:
                 out.append({"segment_id": sid, "quote": snapped})
                 continue
-        # Fallback: check other segments in the same chunk in case LLM shifted segment_id by 1
         for alt_sid in (fallback_seg_ids or []):
             if alt_sid in seg_map:
                 snapped = _snap_verbatim_quote(quote, seg_map[alt_sid])
@@ -186,15 +228,17 @@ def _filter_verbatim_evidence(
     return out
 
 
-def _set_nested(d: dict[str, Any], dotted_path: str, value: Any) -> None:
+def _set_nested(d: dict[str, Any], dotted_path: str, value: Any) -> bool:
     parts = dotted_path.split(".")
     cur: Any = d
     for p in parts[:-1]:
         if not isinstance(cur, dict) or p not in cur or not isinstance(cur[p], dict):
-            return
+            return False
         cur = cur[p]
     if isinstance(cur, dict) and parts[-1] in cur:
         cur[parts[-1]] = value
+        return True
+    return False
 
 
 def _get_nested(d: dict[str, Any], dotted_path: str) -> Any:
@@ -204,6 +248,30 @@ def _get_nested(d: dict[str, Any], dotted_path: str) -> Any:
             return None
         cur = cur[p]
     return cur
+
+
+def _extract_year(date_str: Any) -> int | None:
+    if not isinstance(date_str, str):
+        return None
+    m = re.search(r"\b(1[6-9]\d{2}|20[0-2]\d)\b", date_str)
+    return int(m.group(1)) if m else None
+
+
+def _derive_age(event_time: dict[str, Any], explicit_age: Any, birth_year: int | None) -> dict[str, Any] | None:
+    if isinstance(explicit_age, dict) and isinstance(explicit_age.get("min"), int) and explicit_age["min"] >= 0:
+        return {
+            "min": explicit_age["min"],
+            "max": explicit_age["max"] if isinstance(explicit_age.get("max"), int) else explicit_age["min"],
+            "basis": explicit_age.get("basis") if explicit_age.get("basis") in ("explicit", "derived") else "explicit",
+        }
+    if birth_year:
+        y_start = _extract_year(event_time.get("start"))
+        y_end = _extract_year(event_time.get("end")) or y_start
+        if y_start and 0 <= (y_start - birth_year) <= 110:
+            a_min = max(0, y_start - birth_year)
+            a_max = max(a_min, (y_end - birth_year) if y_end else a_min)
+            return {"min": a_min, "max": a_max, "basis": "derived"}
+    return None
 
 
 def _format_chunk(segs: list[dict[str, Any]]) -> str:
@@ -247,7 +315,34 @@ def run_stages_2_to_8(
     segments = _read_jsonl(seg_path)
     seg_map = {s["segment_id"]: s["text"] for s in segments}
 
-    # Evenly sample or slice chunks according to cfg.chunk_size & cfg.max_chunks
+    # ---------------- Stage 2.0: Extract Subject Identity Baseline (birth_year & sex) ----------------
+    report("stage_2_0", 8, f"Stage 2.0：提取传主基础身份信息（出生年份、性别，模型：{cfg.extractor_model}）")
+    birth_year: int | None = source["subject"].get("birth_year")
+    subject_sex: str | None = None
+    sex_evidence: list[dict[str, str]] = []
+    opening_segs = segments[: min(20, len(segments))]
+    opening_sids = [s["segment_id"] for s in opening_segs]
+    try:
+        id_res = client.chat_json(
+            f"Extract the main subject's birth_year (4-digit int or null) and sex ('male'/'female'/null) ONLY if explicitly supported. {lang_rule} Return ONLY JSON.",
+            f"Subject: {subject_name}\nReturn JSON: {{\"birth_year\": int_or_null, \"sex\": \"male|female|null\", \"sex_evidence\": [{{\"segment_id\": \"SEG...\", \"quote\": \"exact substring\"}}]}}\n\nSEGMENTS:\n{_format_chunk(opening_segs)}",
+            model=cfg.extractor_model,
+            max_tokens=1024,
+        )
+        if isinstance(id_res, dict):
+            if isinstance(id_res.get("birth_year"), int) and 1500 <= id_res["birth_year"] <= 2025:
+                birth_year = id_res["birth_year"]
+                source["subject"]["birth_year"] = birth_year
+                _write_json(src_path, source)
+            if id_res.get("sex") in ("male", "female"):
+                ev_sex = _filter_verbatim_evidence(id_res.get("sex_evidence"), seg_map, opening_sids)
+                if ev_sex:
+                    subject_sex = id_res["sex"]
+                    sex_evidence = ev_sex
+    except Exception:
+        pass
+
+    # ---------------- Stage 2 & Stage 3: Chunked Timeline + Event Extraction ----------------
     chunks: list[list[dict[str, Any]]] = [
         segments[i : i + cfg.chunk_size] for i in range(0, len(segments), cfg.chunk_size)
     ]
@@ -255,7 +350,6 @@ def run_stages_2_to_8(
         step = len(chunks) / cfg.max_chunks
         chunks = [chunks[int(i * step)] for i in range(cfg.max_chunks)]
 
-    # ---------------- Stage 2 & Stage 3: Chunked Timeline + Event Extraction ----------------
     all_mentions: list[dict[str, Any]] = []
     all_events: list[dict[str, Any]] = []
     chunk_errors: list[str] = []
@@ -264,29 +358,31 @@ def run_stages_2_to_8(
     allowed_cats = list(BEHAVIOR_TAXONOMY.keys())
 
     sys_s23 = (
-        "You are a strict behavioral data extractor. Extract ONLY facts explicitly supported by verbatim quotes "
-        "from the provided segments about the main subject. Never invent facts, dates, or Big Five scores. "
+        "You are a strict behavioral data extractor. Extract ONLY significant events where the MAIN SUBJECT "
+        "personally experienced a major milestone or made a real personal decision/action. "
+        "SKIP book titles, dedications ('Written for His Boys'), tables of contents, scenery descriptions, "
+        "and events primarily about OTHER people (e.g., a child's marriage or relative's death unless the subject made a concrete decision). "
+        "If a chunk has no qualifying events, return {\"events\": []}. "
         f"{lang_rule} Return ONLY valid JSON."
     )
 
     for idx, ch in enumerate(chunks, 1):
-        pct = 10 + int(40 * (idx - 1) / max(len(chunks), 1))
-        report("stage_2_3", pct, f"Stage 2–3：正在抽取时间锚点与决策事件（分段 {idx}/{len(chunks)}，模型：{cfg.extractor_model}）")
+        pct = 12 + int(36 * (idx - 1) / max(len(chunks), 1))
+        report("stage_2_3", pct, f"Stage 2–3：抽取时间锚点与高信号决策事件（分段 {idx}/{len(chunks)}，模型：{cfg.extractor_model}）")
         user_prompt = (
-            f"Subject: {subject_name} (person_id={person_id})\n"
+            f"Main Subject: {subject_name} (person_id={person_id}, birth_year={birth_year})\n"
             f"Allowed behavior_categories: {json.dumps(allowed_cats)}\n\n"
-            "From the segments below, extract up to 3 significant chronological events (prioritize real DECISION events "
-            "where the subject faced a choice and took an action; also include major life milestones as 'experience').\n"
-            "Every 'quote' MUST be copied EXACTLY character-for-character from the matching segment_id.\n"
-            "Strictly separate pre_decision (known BEFORE acting), decision (actual action & explicit reported motivation), "
-            "and post_decision (outcome/reflection AFTER acting).\n\n"
-            "Return JSON with shape:\n"
+            "From the segments below, extract ONLY high-signal chronological events (0 to 3 max; return empty list if none qualify):\n"
+            "- Prioritize REAL DECISION events where the subject faced a choice/dilemma/request and took an explicit action.\n"
+            "- Include major personal milestones (schooling, career start, marriage, relocation) as 'experience' for rolling history.\n"
+            "- Every 'quote' MUST be copied verbatim from the matching segment_id.\n"
+            "- Strictly separate pre_decision (before acting), decision (actual action & explicit motivation), and post_decision (outcome/reflection).\n\n"
+            "Return JSON:\n"
             '{"events": [{\n'
-            '  "event_time": {"start": "YYYY-MM-DD or null", "end": "YYYY-MM-DD or null", "precision": "day|month|year|range|unknown"},\n'
-            '  "age": {"min": int_or_null, "max": int_or_null, "basis": "explicit|derived"} or null,\n'
+            '  "event_time": {"start": "YYYY-MM-DD or YYYY-01-01 or null", "end": "YYYY-MM-DD or null", "precision": "day|month|year|range|unknown"},\n'
+            '  "age": {"min": int, "max": int, "basis": "explicit|derived"} or null,\n'
             '  "time_source": "explicit_date|explicit_year|explicit_age|life_stage|relative_order|unknown",\n'
             '  "time_evidence": [{"segment_id": "SEG...", "quote": "exact substring"}],\n'
-            '  "life_stage_name": "short stage label",\n'
             '  "event_type": "decision|experience",\n'
             '  "domain": "workplace|family|education|finance|community",\n'
             '  "behavior_categories": ["..."],\n'
@@ -300,7 +396,7 @@ def run_stages_2_to_8(
             '    "evidence": [{"segment_id": "SEG...", "quote": "exact substring"}]\n'
             '  },\n'
             '  "decision": {\n'
-            '    "action": "explicit action taken",\n'
+            '    "action": "explicit action taken by subject",\n'
             '    "chosen_option_id": null,\n'
             '    "reported_motivations": ["only if explicitly stated by subject"],\n'
             '    "evidence": [{"segment_id": "SEG...", "quote": "exact substring"}]\n'
@@ -344,21 +440,14 @@ def run_stages_2_to_8(
             tsrc = re_ev.get("time_source") if re_ev.get("time_source") in (
                 "explicit_year", "explicit_date", "explicit_age", "life_stage", "relative_order", "unknown"
             ) else "unknown"
-            age_obj = re_ev.get("age")
-            if isinstance(age_obj, dict) and isinstance(age_obj.get("min"), int):
-                age_clean = {
-                    "min": age_obj["min"],
-                    "max": age_obj["max"] if isinstance(age_obj.get("max"), int) else age_obj["min"],
-                    "basis": age_obj.get("basis") if age_obj.get("basis") in ("explicit", "derived") else "derived",
-                }
-            else:
-                age_clean = None
+            event_time_clean = {"start": et.get("start"), "end": et.get("end"), "precision": precision}
+            age_clean = _derive_age(event_time_clean, re_ev.get("age"), birth_year)
 
             all_mentions.append(
                 {
                     "person_id": person_id,
                     "time_id": tid,
-                    "event_time": {"start": et.get("start"), "end": et.get("end"), "precision": precision},
+                    "event_time": event_time_clean,
                     "age": age_clean,
                     "reflection_time": None,
                     "record_time": None,
@@ -410,7 +499,6 @@ def run_stages_2_to_8(
                     "event_id": eid,
                     "time_id": tid,
                     "stage_id": "LS01",
-                    "_stage_name_hint": str(re_ev.get("life_stage_name") or "Main Period").strip(),
                     "event_type": ev_type,
                     "domain": re_ev.get("domain") or "community",
                     "behavior_categories": cats,
@@ -432,52 +520,118 @@ def run_stages_2_to_8(
     if not all_events and chunk_errors:
         raise RuntimeError(f"所有分段抽取均失败（{len(chunk_errors)}/{len(chunks)}），首个错误：{chunk_errors[0]}")
 
-    # Link relative_before sequentially and synthesize life_stages
     for i in range(len(all_mentions) - 1):
         all_mentions[i]["relative_before"] = [all_mentions[i + 1]["time_id"]]
 
+    # ---------------- Stage 2.5: Consolidate into 3-6 Clean Life Stages ----------------
+    report("stage_2_consolidate", 50, "Stage 2：将全书事件归并为 3–6 个连续人生阶段")
+    mentions_by_id = {m["time_id"]: m for m in all_mentions}
     life_stages: list[dict[str, Any]] = []
-    stage_by_name: dict[str, dict[str, Any]] = {}
-    for ev, tm in zip(all_events, all_mentions):
-        sname = ev.pop("_stage_name_hint", "Main Period")
-        if sname not in stage_by_name:
-            sid = f"LS{len(life_stages) + 1:02d}"
-            st_obj = {
-                "person_id": person_id,
-                "stage_id": sid,
-                "name": sname,
-                "start_time_id": tm["time_id"],
-                "end_time_id": None,
-                "age_range": {"min": tm["age"]["min"] if tm["age"] else None, "max": tm["age"]["max"] if tm["age"] else None},
-                "evidence": tm["evidence"][:2],
+    if all_events:
+        ev_brief = [
+            {
+                "event_id": e["event_id"],
+                "time_id": e["time_id"],
+                "year": _extract_year((mentions_by_id.get(e["time_id"]) or {}).get("event_time", {}).get("start")),
+                "age": ((mentions_by_id.get(e["time_id"]) or {}).get("age") or {}).get("min"),
+                "situation": e["pre_decision"]["situation"][:160],
             }
-            life_stages.append(st_obj)
-            stage_by_name[sname] = st_obj
-        else:
-            st_obj = stage_by_name[sname]
-            if tm["age"]:
-                if st_obj["age_range"]["min"] is None or tm["age"]["min"] < st_obj["age_range"]["min"]:
-                    st_obj["age_range"]["min"] = tm["age"]["min"]
-                if st_obj["age_range"]["max"] is None or tm["age"]["max"] > st_obj["age_range"]["max"]:
-                    st_obj["age_range"]["max"] = tm["age"]["max"]
-        ev["stage_id"] = stage_by_name[sname]["stage_id"]
+            for e in all_events
+        ]
+        try:
+            ls_res = client.chat_json(
+                f"Group the subject's chronological events into 3 to 5 broad, non-overlapping Life Stages (e.g. Childhood & Schooling, Early Career, Midlife & Family, Later Life). Do NOT create one stage per event. {lang_rule} Return ONLY JSON.",
+                f"Events:\n{json.dumps(ev_brief, ensure_ascii=False)}\n\nReturn JSON: {{\"stages\": [{{\"name\": \"broad stage name\", \"event_ids\": [\"E001\", \"E002\"]}}]}}",
+                model=cfg.extractor_model,
+                max_tokens=2048,
+            )
+            raw_stages = (ls_res.get("stages") or []) if isinstance(ls_res, dict) else []
+            ev_to_stage: dict[str, str] = {}
+            for s_idx, rs in enumerate(raw_stages[:6], 1):
+                if not isinstance(rs, dict) or not rs.get("name"):
+                    continue
+                eids = [eid for eid in (rs.get("event_ids") or []) if any(e["event_id"] == eid for e in all_events)]
+                if not eids:
+                    continue
+                sid = f"LS{s_idx:02d}"
+                matched_evs = [e for e in all_events if e["event_id"] in eids]
+                tids = [e["time_id"] for e in matched_evs]
+                ages = [
+                    mentions_by_id[t]["age"]["min"]
+                    for t in tids
+                    if t in mentions_by_id and mentions_by_id[t].get("age")
+                ]
+                evs_quotes = []
+                for e in matched_evs[:2]:
+                    evs_quotes.extend(e["pre_decision"]["evidence"][:1])
+                life_stages.append(
+                    {
+                        "person_id": person_id,
+                        "stage_id": sid,
+                        "name": str(rs["name"]).strip(),
+                        "start_time_id": tids[0],
+                        "end_time_id": None,
+                        "age_range": {"min": min(ages) if ages else None, "max": max(ages) if ages else None},
+                        "evidence": evs_quotes[:2],
+                    }
+                )
+                for eid in eids:
+                    ev_to_stage[eid] = sid
+            # Link end_time_id of each stage to next stage's start_time_id
+            for i in range(len(life_stages) - 1):
+                life_stages[i]["end_time_id"] = life_stages[i + 1]["start_time_id"]
+            if life_stages:
+                default_sid = life_stages[0]["stage_id"]
+                for e in all_events:
+                    e["stage_id"] = ev_to_stage.get(e["event_id"], default_sid)
+        except Exception:
+            pass
+
+    if not life_stages and all_events:
+        life_stages.append(
+            {
+                "person_id": person_id,
+                "stage_id": "LS01",
+                "name": "Main Life Period",
+                "start_time_id": all_mentions[0]["time_id"],
+                "end_time_id": None,
+                "age_range": {"min": None, "max": None},
+                "evidence": all_mentions[0]["evidence"][:2],
+            }
+        )
 
     _write_jsonl(run_dir / STAGE_FILES["stage_2_mentions"], all_mentions)
     _write_jsonl(run_dir / STAGE_FILES["stage_2_stages"], life_stages)
     _write_jsonl(run_dir / STAGE_FILES["stage_3"], all_events)
 
-    # ---------------- Stage 4A: Rolling Temporal Profiles (Strict Pre-Cutoff Only) ----------------
-    report("stage_4a", 55, f"Stage 4A：正在按决策截点滚动构建时序画像（模型：{cfg.extractor_model}）")
-    mentions_by_id = {m["time_id"]: m for m in all_mentions}
+    # ---------------- Stage 4A: Rolling Temporal Profiles (Strict Schema Whitelist + Inheritance) ----------------
+    report("stage_4a", 55, f"Stage 4A：正在按决策截点滚动构建标准 15 维时序画像（模型：{cfg.extractor_model}）")
     profiles: list[dict[str, Any]] = []
     event_to_profile: dict[str, dict[str, Any]] = {}
     prev_dims = _empty_dimensions()
+    prev_layers_by_key: dict[str, tuple[str, dict[str, Any]]] = {}
     prev_profile_id: str | None = None
 
+    if subject_sex:
+        prev_dims["demographics"]["sex"] = subject_sex
+        prev_layers_by_key["demographics.sex"] = (
+            "identity_attributes",
+            {
+                "key": "demographics.sex",
+                "value": subject_sex,
+                "evidence_type": "explicit_statement",
+                "confidence": "high",
+                "evidence_event_ids": [],
+                "evidence": sex_evidence,
+            },
+        )
+
+    whitelist_text = "\n".join(f"- {k}: {desc}" for k, desc in ALLOWED_PROFILE_KEYS.items())
     sys_s4a = (
-        "You are a temporal profile builder. Given ONLY historical events strictly BEFORE the target decision, "
-        "extract observed profile attributes with verbatim evidence quotes. Never invent Big Five numeric scores "
-        "without standardized tests. Never include future information. "
+        "You are a temporal profile builder. Given ONLY prior events strictly BEFORE the target decision, "
+        "extract observed profile attributes using ONLY keys from the ALLOWED KEYS list below. "
+        "NEVER invent custom keys (such as demographics.birth_date or education.early_textbook). "
+        "NEVER invent numeric Big Five scores. Every attribute must cite verbatim evidence from the prior events. "
         f"{lang_rule} Return ONLY valid JSON."
     )
 
@@ -488,34 +642,39 @@ def run_stages_2_to_8(
         hist_ids = [e["event_id"] for e in prior_events]
         tm = mentions_by_id.get(target_ev["time_id"]) or {}
         dims = deepcopy(prev_dims)
+        cur_layers_by_key = deepcopy(prev_layers_by_key)
         if tm.get("age"):
             dims["demographics"]["age"] = tm["age"]["min"]
 
-        layers: dict[str, list[dict[str, Any]]] = {
-            "identity_attributes": [],
-            "long_term_dispositions": [],
-            "life_stage_attributes": [],
-            "situational_states": [],
-        }
         changes: list[dict[str, Any]] = []
-
         if prior_events:
-            report("stage_4a", 55 + int(15 * d_idx / max(len(decision_indices), 1)), f"Stage 4A：构建截点画像 {d_idx}/{len(decision_indices)}（目标事件 {target_ev['event_id']}）")
+            report(
+                "stage_4a",
+                55 + int(18 * d_idx / max(len(decision_indices), 1)),
+                f"Stage 4A：构建截点画像 {d_idx}/{len(decision_indices)}（目标事件 {target_ev['event_id']}）",
+            )
+            # Include earliest 2 foundational events + latest 6 prior events so early identity isn't forgotten
+            selected_prior = prior_events if len(prior_events) <= 8 else (prior_events[:2] + prior_events[-6:])
             hist_brief = [
                 {
                     "event_id": e["event_id"],
                     "situation": e["pre_decision"]["situation"],
                     "action": (e.get("decision") or {}).get("action"),
+                    "motivations": (e.get("decision") or {}).get("reported_motivations"),
                     "evidence": e["pre_decision"]["evidence"][:2] + ((e.get("decision") or {}).get("evidence") or [])[:1],
                 }
-                for e in prior_events[-6:]
+                for e in selected_prior
             ]
             p_prompt = (
                 f"Target cutoff: BEFORE {target_ev['event_id']}. ONLY use the prior events below.\n"
-                "Extract any clearly supported attributes into JSON:\n"
+                f"ALLOWED KEYS (you MUST pick keys ONLY from this exact list):\n{whitelist_text}\n\n"
+                "Extract all clearly supported attributes (focus especially on demographics.occupation, demographics.education, "
+                "moral_values.*, personal_values.*, emotional_patterns.coping_with_setbacks, risk_preferences.*, "
+                "social_relationships.*, life_goals.*, behavioral_patterns.conditional_rules).\n"
+                "Return JSON:\n"
                 '{"attributes": [{"layer": "identity_attributes|long_term_dispositions|life_stage_attributes|situational_states", '
-                '"key": "dotted path e.g. demographics.occupation or moral_values.integrity or life_goals.career or emotional_patterns.coping_with_setbacks or social_relationships.workplace", '
-                '"value": "string value", "confidence": "high|medium|low", "evidence_event_ids": ["E..."], '
+                '"key": "EXACT_KEY_FROM_ALLOWED_KEYS", "value": "concise string (or [{condition,response}] for conditional_rules)", '
+                '"confidence": "high|medium|low", "evidence_event_ids": ["E..."], '
                 '"evidence": [{"segment_id": "SEG...", "quote": "exact substring from prior evidence"}]}]}\n\n'
                 f"PRIOR EVENTS:\n{json.dumps(hist_brief, ensure_ascii=False)}"
             )
@@ -527,19 +686,23 @@ def run_stages_2_to_8(
                     key = str(attr.get("key") or "").strip()
                     val = attr.get("value")
                     layer = attr.get("layer")
-                    if layer not in layers or not key or val is None:
+                    if key not in ALLOWED_PROFILE_KEYS or val is None:
                         continue
-                    # Never allow hallucinated numeric big_five scores from text
-                    if key.startswith("personality.big_five."):
-                        continue
+                    if layer not in ("identity_attributes", "long_term_dispositions", "life_stage_attributes", "situational_states"):
+                        layer = "life_stage_attributes"
+                    if key == "behavioral_patterns.conditional_rules":
+                        if not isinstance(val, list) or not all(isinstance(x, dict) and x.get("condition") and x.get("response") for x in val):
+                            continue
                     ev_clean = _filter_verbatim_evidence(attr.get("evidence"), seg_map)
                     if not ev_clean:
                         continue
                     old_val = _get_nested(dims, key)
-                    _set_nested(dims, key, val)
+                    if not _set_nested(dims, key, val):
+                        continue
                     if old_val != val:
                         changes.append({"field": key, "from": old_val, "to": val, "evidence": ev_clean})
-                    layers[layer].append(
+                    cur_layers_by_key[key] = (
+                        layer,
                         {
                             "key": key,
                             "value": val,
@@ -547,10 +710,19 @@ def run_stages_2_to_8(
                             "confidence": attr.get("confidence") if attr.get("confidence") in ("high", "medium", "low") else "medium",
                             "evidence_event_ids": [h for h in (attr.get("evidence_event_ids") or []) if h in hist_ids],
                             "evidence": ev_clean,
-                        }
+                        },
                     )
             except Exception:
                 pass
+
+        layers: dict[str, list[dict[str, Any]]] = {
+            "identity_attributes": [],
+            "long_term_dispositions": [],
+            "life_stage_attributes": [],
+            "situational_states": [],
+        }
+        for _k, (lname, item) in cur_layers_by_key.items():
+            layers[lname].append(item)
 
         prof_obj = {
             "person_id": person_id,
@@ -567,12 +739,13 @@ def run_stages_2_to_8(
         profiles.append(prof_obj)
         event_to_profile[target_ev["event_id"]] = prof_obj
         prev_dims = deepcopy(dims)
+        prev_layers_by_key = deepcopy(cur_layers_by_key)
         prev_profile_id = prof_obj["profile_id"]
 
     _write_jsonl(run_dir / STAGE_FILES["stage_4a"], profiles)
 
     # ---------------- Stage 4B & Stage 5: Deterministic Labels + Sample Assembly ----------------
-    report("stage_4b_5", 75, "Stage 4B & 5：提取监督标签并组装防泄漏训练样本")
+    report("stage_4b_5", 76, "Stage 4B & 5：提取监督标签并组装防泄漏训练样本")
     labels: list[dict[str, Any]] = []
     decision_events = [e for e in all_events if e["event_type"] == "decision"]
     for ev in decision_events:
@@ -697,9 +870,10 @@ def run_stages_2_to_8(
     report("stage_6", 85, f"Stage 6：独立质检模型（{cfg.verifier_model}）正在核验原文证据与防泄漏")
     qc_rows: list[dict[str, Any]] = []
     sys_s6 = (
-        "You are an independent QA & anti-leakage auditor. Check each candidate behavioral prediction sample "
-        "against the original source segment text for: wrong_subject, unsupported_fact, unsupported_label, "
-        "future_leakage, label_leakage. Return ONLY valid JSON: "
+        "You are an independent QA & anti-leakage auditor. Sparse profiles or null fields are EXPECTED and VALID for autobiographies. "
+        "Mark 'reject' ONLY for genuine errors: wrong_subject (action done by someone else), unsupported_fact, unsupported_label, "
+        "future_leakage (post-decision outcomes/reflections inside input), or label_leakage (input directly states the answer). "
+        "Otherwise mark 'pass'. Return ONLY valid JSON: "
         '{"status": "pass|needs_review|reject", "issues": [{"code": "...", "field": "...", "detail": "..."}]}'
     )
     for s in samples:
@@ -777,5 +951,5 @@ def run_stages_2_to_8(
     _write_json(run_dir / STAGE_FILES["stage_8_summary"], summary)
 
     validation = validate_run_dir(run_dir)
-    report("done", 100, f"全部完成！共抽出 {len(decision_events)} 个决策事件、{len(valid_samples)} 条通过质检的训练样本。")
+    report("done", 100, f"全部完成！归并 {len(life_stages)} 个人生阶段，抽出 {len(decision_events)} 个决策事件、{len(valid_samples)} 条合格样本。")
     return validation
