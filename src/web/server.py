@@ -163,7 +163,8 @@ def make_handler(
                 ctype = (qs.get("type") or ["books"])[0]
                 tier = (qs.get("tier") or ["all"])[0]
                 q = (qs.get("q") or [""])[0].strip().lower()
-                limit = min(int((qs.get("limit") or ["100"])[0]), 500)
+                offset = max(0, int((qs.get("offset") or ["0"])[0]))
+                limit = min(int((qs.get("limit") or ["100"])[0]), 5000)
                 fname = "interviews_screening.jsonl" if ctype == "interviews" else "books_screening.jsonl"
                 rows = _read_jsonl(runs_root / "_catalog" / fname)
                 existing_runs = {d.name for d in runs_root.iterdir() if d.is_dir() and not d.name.startswith("_")} if runs_root.exists() else set()
@@ -179,7 +180,7 @@ def make_handler(
                             continue
                     r["ingested"] = r.get("item_id") in existing_runs
                     filtered.append(r)
-                self._send_json({"total": len(filtered), "items": filtered[:limit]})
+                self._send_json({"total": len(filtered), "offset": offset, "limit": limit, "items": filtered[offset : offset + limit]})
                 return
 
             if path.startswith("/api/runs/"):

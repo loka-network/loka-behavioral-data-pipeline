@@ -293,7 +293,7 @@ const STATE = {
   currentRun: null,
   currentStageTab: 'stage_1',
   stage3Filter: 'decision',
-  catalogFilter: { tier: 'A_recommended', q: '' },
+  catalogFilter: { tier: 'A_recommended', q: '', limit: 100, offset: 0 },
   exportFormat: 'raw',
   exportShowAll: false,
   exportData: null,
@@ -358,6 +358,7 @@ function renderSidebarRuns() {
 
 function openView(v) {
   STATE.view = v;
+  STATE.catalogFilter.offset = 0;
   ['dashboard','books','interviews'].forEach(id => {
     document.getElementById('nav-' + id).classList.toggle('active', id === v);
   });
@@ -458,23 +459,35 @@ async function rerunScreen() {
 }
 
 async function renderCatalog(el, type) {
-  const { tier, q } = STATE.catalogFilter;
-  const data = await api(`/api/catalog?type=${type}&tier=${encodeURIComponent(tier)}&q=${encodeURIComponent(q)}&limit=100`);
+  const { tier, q, limit, offset } = STATE.catalogFilter;
+  const data = await api(`/api/catalog?type=${type}&tier=${encodeURIComponent(tier)}&q=${encodeURIComponent(q)}&limit=${limit}&offset=${offset}`);
   const items = data.items || [];
   const isBook = type === 'books';
+  const startIdx = data.total ? offset + 1 : 0;
+  const endIdx = offset + items.length;
+  const hasPrev = offset > 0;
+  const hasNext = endIdx < data.total;
   el.innerHTML = `
     <div class="card">
       <div class="toolbar">
-        <input type="text" id="cat-q" placeholder="搜索书名、作者、受访者或 ID..." value="${esc(q)}" style="width:280px;"
-          onkeydown="if(event.key==='Enter'){STATE.catalogFilter.q=this.value;renderMain();}" />
-        <select onchange="STATE.catalogFilter.tier=this.value;renderMain();">
+        <input type="text" id="cat-q" placeholder="搜索书名、作者、受访者或 ID..." value="${esc(q)}" style="width:260px;"
+          onkeydown="if(event.key==='Enter'){STATE.catalogFilter.q=this.value;STATE.catalogFilter.offset=0;renderMain();}" />
+        <select onchange="STATE.catalogFilter.tier=this.value;STATE.catalogFilter.offset=0;renderMain();">
           <option value="A_recommended" ${tier==='A_recommended'?'selected':''}>A级推荐（优先试点）</option>
           <option value="B_candidate" ${tier==='B_candidate'?'selected':''}>B级候选</option>
           <option value="C_exclude" ${tier==='C_exclude'?'selected':''}>C级排除</option>
           <option value="all" ${tier==='all'?'selected':''}>全部等级</option>
         </select>
-        <button class="primary" onclick="STATE.catalogFilter.q=document.getElementById('cat-q').value;renderMain();">查询</button>
-        <span style="font-size:12px;color:var(--muted);">匹配 ${data.total} 条（显示前 ${items.length} 条）</span>
+        <select onchange="STATE.catalogFilter.limit=parseInt(this.value,10);STATE.catalogFilter.offset=0;renderMain();">
+          <option value="100" ${limit===100?'selected':''}>每页 100 条</option>
+          <option value="200" ${limit===200?'selected':''}>每页 200 条</option>
+          <option value="500" ${limit===500?'selected':''}>每页 500 条</option>
+          <option value="5000" ${limit===5000?'selected':''}>显示全部</option>
+        </select>
+        <button class="primary" onclick="STATE.catalogFilter.q=document.getElementById('cat-q').value;STATE.catalogFilter.offset=0;renderMain();">查询</button>
+        <span style="font-size:12px;color:var(--muted);">共 <strong>${data.total}</strong> 条（当前第 ${startIdx}–${endIdx} 条）</span>
+        <button class="sm" ${hasPrev?'':'disabled'} onclick="STATE.catalogFilter.offset=Math.max(0,STATE.catalogFilter.offset-STATE.catalogFilter.limit);renderMain();">上一页</button>
+        <button class="sm" ${hasNext?'':'disabled'} onclick="STATE.catalogFilter.offset=STATE.catalogFilter.offset+STATE.catalogFilter.limit;renderMain();">下一页</button>
       </div>
       <table>
         <thead>
