@@ -275,6 +275,19 @@ def _derive_age(event_time: dict[str, Any], explicit_age: Any, birth_year: int |
     return None
 
 
+_PROFILE_SIGNAL_RE = re.compile(
+    r"\b(teach|teacher|preach|preacher|farmer|farm|salary|dollars|married|wife|husband|children|sons|daughter|"
+    r"college|school|graduated|ordained|elected|trustee|habit|custom|always|never|principle|honest|politician|"
+    r"goal|purpose|regret|hope|bible|church|temperance|home|family|income|sold|bought)\b",
+    re.I,
+)
+
+
+def _seg_order(seg_id: str) -> int:
+    m = re.search(r"(\d+)", seg_id)
+    return int(m.group(1)) if m else 999999
+
+
 def _format_chunk(segs: list[dict[str, Any]]) -> str:
     lines: list[str] = []
     for s in segs:
@@ -668,12 +681,30 @@ def run_stages_2_to_8(
                 continue
             prior_events.append(cand)
         hist_ids = [e["event_id"] for e in prior_events]
+        target_ev_sids = [
+            x["segment_id"]
+            for x in (target_ev["pre_decision"]["evidence"] + ((target_ev.get("decision") or {}).get("evidence") or []))
+        ]
+        target_min_ord = min((_seg_order(s) for s in target_ev_sids), default=999999)
+
+        # Also collect profile-rich background segments strictly before target_min_ord (zero future leakage)
+        bg_segs = [
+            s
+            for s in segments
+            if _seg_order(s["segment_id"]) < target_min_ord and _PROFILE_SIGNAL_RE.search(s["text"])
+        ]
+        # Sample up to 8 evenly spaced pre-cutoff background segments
+        if len(bg_segs) > 8:
+            step = len(bg_segs) / 8
+            bg_segs = [bg_segs[int(i * step)] for i in range(8)]
+
         prior_seg_ids = list(
             {
                 x["segment_id"]
                 for e in prior_events
                 for x in (e["pre_decision"]["evidence"] + ((e.get("decision") or {}).get("evidence") or []))
             }
+            | {s["segment_id"] for s in bg_segs}
         )
         prior_seg_map = {sid: seg_map[sid] for sid in prior_seg_ids if sid in seg_map}
         dims = deepcopy(prev_dims)
@@ -682,13 +713,12 @@ def run_stages_2_to_8(
             dims["demographics"]["age"] = tm["age"]["min"]
 
         changes: list[dict[str, Any]] = []
-        if prior_events:
+        if prior_events or bg_segs:
             report(
                 "stage_4a",
                 55 + int(18 * d_idx / max(len(decision_indices), 1)),
                 f"Stage 4A：构建截点画像 {d_idx}/{len(decision_indices)}（目标事件 {target_ev['event_id']}）",
             )
-            # Include earliest 2 foundational events + latest 6 prior events so early identity isn't forgotten
             selected_prior = prior_events if len(prior_events) <= 8 else (prior_events[:2] + prior_events[-6:])
             hist_brief = [
                 {
@@ -700,18 +730,21 @@ def run_stages_2_to_8(
                 }
                 for e in selected_prior
             ]
+            bg_brief = [{"segment_id": s["segment_id"], "text": s["text"][:500]} for s in bg_segs]
             p_prompt = (
-                f"Target cutoff: BEFORE {target_ev['event_id']}. ONLY use the prior events below.\n"
+                f"Target cutoff: BEFORE {target_ev['event_id']}. ONLY use the prior events and pre-cutoff background segments below.\n"
                 f"ALLOWED KEYS (you MUST pick keys ONLY from this exact list):\n{whitelist_text}\n\n"
-                "Extract all clearly supported attributes (focus especially on demographics.occupation, demographics.education, "
-                "moral_values.*, personal_values.*, emotional_patterns.coping_with_setbacks, risk_preferences.*, "
-                "social_relationships.*, life_goals.*, behavioral_patterns.conditional_rules).\n"
+                "Extract all clearly supported attributes (prioritize: demographics.occupation, demographics.education, "
+                "social_relationships.family, social_relationships.intimate, social_relationships.workplace, "
+                "socioeconomic_state.assets, moral_values.integrity, moral_values.rule_orientation, personal_values.family, "
+                "emotional_patterns.coping_with_setbacks, risk_preferences.career, life_goals.career, behavioral_patterns.conditional_rules).\n"
                 "Return JSON:\n"
                 '{"attributes": [{"layer": "identity_attributes|long_term_dispositions|life_stage_attributes|situational_states", '
                 '"key": "EXACT_KEY_FROM_ALLOWED_KEYS", "value": "concise string (or [{condition,response}] for conditional_rules)", '
                 '"confidence": "high|medium|low", "evidence_event_ids": ["E..."], '
-                '"evidence": [{"segment_id": "SEG...", "quote": "exact substring from prior evidence"}]}]}\n\n'
-                f"PRIOR EVENTS:\n{json.dumps(hist_brief, ensure_ascii=False)}"
+                '"evidence": [{"segment_id": "SEG...", "quote": "exact substring from provided texts"}]}]}\n\n'
+                f"PRIOR EVENTS:\n{json.dumps(hist_brief, ensure_ascii=False)}\n\n"
+                f"PRE-CUTOFF BACKGROUND SEGMENTS:\n{json.dumps(bg_brief, ensure_ascii=False)}"
             )
             try:
                 pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=4096)

@@ -428,7 +428,7 @@ function renderDashboard(el) {
       <table>
         <thead>
           <tr>
-            <th>实例</th><th>类型</th><th>S0</th><th>S1 片段</th><th>S2 时间</th><th>S3 事件</th><th>S4A 画像</th><th>S4B 标签</th><th>S5 样本</th><th>S6 质检</th><th>S8 导出</th><th>核心18维填充</th><th>操作</th>
+            <th>实例</th><th>类型</th><th>S0</th><th>S1 片段</th><th>S2 时间</th><th>S3 事件</th><th>S4A 画像</th><th>S4B 标签</th><th>S5 样本</th><th>S6 质检</th><th>S8 导出</th><th>核心15维填充</th><th>操作</th>
           </tr>
         </thead>
         <tbody>
@@ -941,7 +941,7 @@ function viewStage4A(d) {
   const fill = d.validation?.profile_fill_stats || {};
   return `
     <div class="card">
-      <h3 style="margin:0 0 10px;font-size:15px;">核心 18 维填充率监控（对齐论文 ~20 维甜点区）</h3>
+      <h3 style="margin:0 0 10px;font-size:15px;">文本可提取核心 15 维填充率监控（Big Five 数值仅限标准问卷，自传不计入）</h3>
       <div style="margin-bottom:10px;font-size:13px;">平均填充：<strong>${fill.tier1_avg_filled} / ${fill.tier1_total_fields}</strong>（${Math.round((fill.tier1_avg_rate||0)*100)}%）</div>
       <div class="grid-3">
         ${(fill.field_rates || []).map(f => `

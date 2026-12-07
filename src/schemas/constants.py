@@ -86,24 +86,21 @@ STAGE_FILES: dict[str, str] = {
     "stage_8_summary": "08_person_summary.json",
 }
 
-# Tier 1 core 18 fields (Modification 1: aligned with arXiv:2602.17222v1 ~20-trait sweet spot)
+# Text-extractable core 15 fields for autobiographies/interviews (Big Five numeric scores require standardized surveys)
 TIER1_CORE_FIELDS: list[tuple[str, str]] = [
     ("demographics.age", "年龄"),
     ("demographics.sex", "性别"),
-    ("demographics.occupation", "职业"),
-    ("personality.big_five.openness", "开放性"),
-    ("personality.big_five.conscientiousness", "尽责性"),
-    ("personality.big_five.extraversion", "外向性"),
-    ("personality.big_five.agreeableness", "宜人性"),
-    ("personality.big_five.neuroticism", "神经质"),
-    ("personality.impulsivity", "冲动性"),
-    ("personality.self_control", "自我控制"),
-    ("emotional_patterns.coping_with_setbacks", "挫折应对/韧性"),
-    ("emotional_patterns.emotion_regulation", "情绪调节"),
-    ("risk_preferences.career", "职业风险偏好"),
-    ("risk_preferences.financial", "财务风险偏好"),
-    ("social_relationships.workplace", "职场社会支持/关系"),
+    ("demographics.education", "教育经历"),
+    ("demographics.occupation", "职业/角色"),
+    ("social_relationships.family", "家庭关系"),
+    ("social_relationships.intimate", "婚姻/伴侣关系"),
+    ("social_relationships.workplace", "职场/社区关系"),
+    ("socioeconomic_state.assets", "资产/生计"),
     ("moral_values.integrity", "诚信价值观"),
+    ("moral_values.rule_orientation", "规则/信仰取向"),
+    ("personal_values.family", "家庭价值观"),
+    ("emotional_patterns.coping_with_setbacks", "挫折应对/韧性"),
+    ("risk_preferences.career", "职业风险偏好"),
     ("life_goals.career", "阶段职业目标"),
     ("behavioral_patterns.conditional_rules", "条件性行为规律"),
 ]
