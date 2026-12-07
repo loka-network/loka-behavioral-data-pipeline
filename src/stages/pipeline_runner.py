@@ -102,7 +102,65 @@ def _empty_dimensions() -> dict[str, Any]:
     }
 
 
-def _filter_verbatim_evidence(ev_list: Any, seg_map: dict[str, str]) -> list[dict[str, str]]:
+_PUNCT_TRANS = str.maketrans(
+    {
+        "\u2018": "'",
+        "\u2019": "'",
+        "\u201c": '"',
+        "\u201d": '"',
+        "\u2013": "-",
+        "\u2014": "-",
+        "\u00a0": " ",
+    }
+)
+
+
+def _norm_with_index_map(text: str) -> tuple[str, list[int]]:
+    """Normalize typography & whitespace while keeping a map back to original indices."""
+    norm_chars: list[str] = []
+    idx_map: list[int] = []
+    prev_space = False
+    for idx, ch in enumerate(text.translate(_PUNCT_TRANS)):
+        if ch.isspace():
+            if not prev_space and norm_chars:
+                norm_chars.append(" ")
+                idx_map.append(idx)
+            prev_space = True
+        else:
+            norm_chars.append(ch.lower())
+            idx_map.append(idx)
+            prev_space = False
+    return "".join(norm_chars).strip(), idx_map
+
+
+def _snap_verbatim_quote(quote: str, seg_text: str) -> str | None:
+    """Return the exact verbatim substring in seg_text matching quote (tolerant of curly quotes/case/spaces)."""
+    q = quote.strip()
+    if len(q) >= 2 and q[0] == q[-1] and q[0] in ('"', "'"):
+        q = q[1:-1].strip()
+    if not q:
+        return None
+    if q in seg_text:
+        return q
+    norm_seg, idx_map = _norm_with_index_map(seg_text)
+    norm_q, _ = _norm_with_index_map(q)
+    if not norm_q:
+        return None
+    pos = norm_seg.find(norm_q)
+    if pos >= 0 and pos + len(norm_q) <= len(idx_map):
+        orig_start = idx_map[pos]
+        orig_end = idx_map[pos + len(norm_q) - 1] + 1
+        snapped = seg_text[orig_start:orig_end]
+        if snapped and snapped in seg_text:
+            return snapped
+    return None
+
+
+def _filter_verbatim_evidence(
+    ev_list: Any,
+    seg_map: dict[str, str],
+    fallback_seg_ids: list[str] | None = None,
+) -> list[dict[str, str]]:
     if not isinstance(ev_list, list):
         return []
     out: list[dict[str, str]] = []
@@ -111,8 +169,20 @@ def _filter_verbatim_evidence(ev_list: Any, seg_map: dict[str, str]) -> list[dic
             continue
         sid = str(item.get("segment_id") or "").strip()
         quote = str(item.get("quote") or "").strip()
-        if sid in seg_map and quote and quote in seg_map[sid]:
-            out.append({"segment_id": sid, "quote": quote})
+        if not quote:
+            continue
+        if sid in seg_map:
+            snapped = _snap_verbatim_quote(quote, seg_map[sid])
+            if snapped:
+                out.append({"segment_id": sid, "quote": snapped})
+                continue
+        # Fallback: check other segments in the same chunk in case LLM shifted segment_id by 1
+        for alt_sid in (fallback_seg_ids or []):
+            if alt_sid in seg_map:
+                snapped = _snap_verbatim_quote(quote, seg_map[alt_sid])
+                if snapped:
+                    out.append({"segment_id": alt_sid, "quote": snapped})
+                    break
     return out
 
 
@@ -188,6 +258,7 @@ def run_stages_2_to_8(
     # ---------------- Stage 2 & Stage 3: Chunked Timeline + Event Extraction ----------------
     all_mentions: list[dict[str, Any]] = []
     all_events: list[dict[str, Any]] = []
+    chunk_errors: list[str] = []
     time_counter = 0
     event_counter = 0
     allowed_cats = list(BEHAVIOR_TAXONOMY.keys())
@@ -242,21 +313,23 @@ def run_stages_2_to_8(
             f"SEGMENTS:\n{_format_chunk(ch)}"
         )
         try:
-            res = client.chat_json(sys_s23, user_prompt, model=cfg.extractor_model, max_tokens=4096)
-        except Exception:
+            res = client.chat_json(sys_s23, user_prompt, model=cfg.extractor_model, max_tokens=8192)
+        except Exception as e:
+            chunk_errors.append(f"chunk {idx}: {e}")
             continue
 
+        chunk_sids = [s["segment_id"] for s in ch]
         raw_events = res.get("events", []) if isinstance(res, dict) else []
         for re_ev in raw_events:
             if not isinstance(re_ev, dict):
                 continue
             pre = re_ev.get("pre_decision") or {}
-            pre_ev = _filter_verbatim_evidence(pre.get("evidence"), seg_map)
+            pre_ev = _filter_verbatim_evidence(pre.get("evidence"), seg_map, chunk_sids)
             dec = re_ev.get("decision")
-            dec_ev = _filter_verbatim_evidence(dec.get("evidence"), seg_map) if isinstance(dec, dict) else []
+            dec_ev = _filter_verbatim_evidence(dec.get("evidence"), seg_map, chunk_sids) if isinstance(dec, dict) else []
             post = re_ev.get("post_decision")
-            post_ev = _filter_verbatim_evidence(post.get("evidence"), seg_map) if isinstance(post, dict) else []
-            time_ev = _filter_verbatim_evidence(re_ev.get("time_evidence"), seg_map) or pre_ev[:1]
+            post_ev = _filter_verbatim_evidence(post.get("evidence"), seg_map, chunk_sids) if isinstance(post, dict) else []
+            time_ev = _filter_verbatim_evidence(re_ev.get("time_evidence"), seg_map, chunk_sids) or pre_ev[:1] or dec_ev[:1]
 
             if not pre_ev and not dec_ev:
                 continue
@@ -356,6 +429,9 @@ def run_stages_2_to_8(
                 }
             )
 
+    if not all_events and chunk_errors:
+        raise RuntimeError(f"所有分段抽取均失败（{len(chunk_errors)}/{len(chunks)}），首个错误：{chunk_errors[0]}")
+
     # Link relative_before sequentially and synthesize life_stages
     for i in range(len(all_mentions) - 1):
         all_mentions[i]["relative_before"] = [all_mentions[i + 1]["time_id"]]
@@ -444,7 +520,7 @@ def run_stages_2_to_8(
                 f"PRIOR EVENTS:\n{json.dumps(hist_brief, ensure_ascii=False)}"
             )
             try:
-                pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=2048)
+                pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=4096)
                 for attr in (pres.get("attributes") or []) if isinstance(pres, dict) else []:
                     if not isinstance(attr, dict):
                         continue
@@ -635,7 +711,7 @@ def run_stages_2_to_8(
             f"ORIGINAL SEGMENTS:\n{source_ctx}"
         )
         try:
-            vres = client.chat_json(sys_s6, v_prompt, model=cfg.verifier_model, max_tokens=512)
+            vres = client.chat_json(sys_s6, v_prompt, model=cfg.verifier_model, max_tokens=2048)
             st = vres.get("status") if isinstance(vres, dict) and vres.get("status") in ("pass", "needs_review", "reject") else "needs_review"
             v_issues = []
             for qi in (vres.get("issues") or []) if isinstance(vres, dict) else []:

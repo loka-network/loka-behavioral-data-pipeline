@@ -20,8 +20,8 @@ class LLMConfig:
     extractor_model: str = "deepseek-v4-flash"
     verifier_model: str = "deepseek-v4-pro"
     temperature: float = 0.1
-    timeout_seconds: int = 120
-    chunk_size: int = 25
+    timeout_seconds: int = 180
+    chunk_size: int = 20
     max_chunks: int = 12
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -134,20 +134,22 @@ class LLMClient:
         self,
         messages: list[dict[str, str]],
         model: str | None = None,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
         retries: int = 2,
+        json_mode: bool = False,
     ) -> dict[str, Any]:
         if not self.config.api_key:
             raise ValueError("未配置 API Key，请先点击右上角「⚙ API 配置」填写并保存。")
         model_name = model or self.config.extractor_model
-        payload = {
+        payload: dict[str, Any] = {
             "model": model_name,
             "messages": messages,
             "temperature": self.config.temperature,
             "max_tokens": max_tokens,
             "stream": False,
         }
-        data = json.dumps(payload).encode("utf-8")
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         headers = {
             "Content-Type": "application/json",
             "Authorization": f"Bearer {self.config.api_key}",
@@ -155,6 +157,7 @@ class LLMClient:
         last_err: Exception | None = None
         for attempt in range(retries + 1):
             try:
+                data = json.dumps(payload).encode("utf-8")
                 req = urllib.request.Request(self._endpoint(), data=data, headers=headers, method="POST")
                 with urllib.request.urlopen(req, timeout=self.config.timeout_seconds) as resp:
                     raw = json.loads(resp.read().decode("utf-8"))
@@ -164,7 +167,21 @@ class LLMClient:
                     "model": raw.get("model", model_name),
                     "usage": raw.get("usage") or {},
                 }
-            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, KeyError) as e:
+            except urllib.error.HTTPError as e:
+                err_body = ""
+                try:
+                    err_body = e.read().decode("utf-8", errors="ignore")[:300]
+                except Exception:
+                    pass
+                # If provider rejects response_format, retry without it
+                if json_mode and e.code == 400 and "response_format" in payload:
+                    payload.pop("response_format", None)
+                    json_mode = False
+                    continue
+                last_err = RuntimeError(f"HTTP {e.code}: {err_body or e.reason}")
+                if attempt < retries:
+                    time.sleep(1.5 * (attempt + 1))
+            except (urllib.error.URLError, TimeoutError, KeyError) as e:
                 last_err = e
                 if attempt < retries:
                     time.sleep(1.5 * (attempt + 1))
@@ -175,7 +192,7 @@ class LLMClient:
         system_prompt: str,
         user_prompt: str,
         model: str | None = None,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
     ) -> Any:
         res = self.chat_text(
             messages=[
@@ -184,6 +201,7 @@ class LLMClient:
             ],
             model=model,
             max_tokens=max_tokens,
+            json_mode=True,
         )
         return _extract_json_block(res["content"])
 

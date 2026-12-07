@@ -232,6 +232,17 @@ class PipelinePhase1Tests(unittest.TestCase):
             self.assertEqual(cfg2.api_key, "sk-test1234567890abcd")
             self.assertEqual(load_llm_config(runs_root).extractor_model, "deepseek-v4-pro")
 
+    def test_smart_quote_snapping_recovers_verbatim_substring(self) -> None:
+        from src.stages.pipeline_runner import _filter_verbatim_evidence
+
+        seg_map = {"SEG001": "He said, “I won’t go—because it’s wrong.” And left."}
+        # LLM returns straight ASCII quotes instead of curly quotes
+        ev = [{"segment_id": "SEG001", "quote": 'He said, "I won\'t go-because it\'s wrong."'}]
+        cleaned = _filter_verbatim_evidence(ev, seg_map)
+        self.assertEqual(len(cleaned), 1)
+        self.assertIn(cleaned[0]["quote"], seg_map["SEG001"])
+        self.assertEqual(cleaned[0]["quote"], "He said, “I won’t go—because it’s wrong.”")
+
 
 if __name__ == "__main__":
     unittest.main()
