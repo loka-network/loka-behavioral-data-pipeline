@@ -223,6 +223,17 @@ def make_handler(
                     self._send_json(job)
                     return
 
+                if len(parts) == 5 and parts[3] == "segment":
+                    run_id, seg_id = parts[2], parts[4]
+                    rdir = runs_root / run_id
+                    all_segs = _read_jsonl(rdir / STAGE_FILES["stage_1"])
+                    for s in all_segs:
+                        if s.get("segment_id") == seg_id:
+                            self._send_json(s)
+                            return
+                    self._send_json({"error": f"segment {seg_id} not found"}, HTTPStatus.NOT_FOUND)
+                    return
+
                 if len(parts) == 4 and parts[3] == "export":
                     run_id = parts[2]
                     fmt = (qs.get("format") or ["raw"])[0]

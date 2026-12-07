@@ -605,11 +605,18 @@ function renderRunDetail(el) {
   el.innerHTML = runBarHtml + stepperHtml + bodyHtml;
 }
 
-function showEvidence(segId, quote) {
-  const seg = (STATE.currentRun?.segments || []).find(s => s.segment_id === segId);
+async function showEvidence(segId, quote) {
+  let seg = (STATE.currentRun?.segments || []).find(s => s.segment_id === segId);
   document.getElementById('ev-modal-title').textContent = `原文回溯 · ${segId}`;
+  if (!seg && STATE.currentRunId) {
+    try {
+      seg = await api(`/api/runs/${encodeURIComponent(STATE.currentRunId)}/segment/${encodeURIComponent(segId)}`);
+    } catch (e) {
+      seg = null;
+    }
+  }
   if (!seg) {
-    document.getElementById('ev-modal-body').innerHTML = `<p>未在前 ${STATE.currentRun?.segments?.length} 条片段中找到 ${esc(segId)}</p>`;
+    document.getElementById('ev-modal-body').innerHTML = `<p>未找到片段 ${esc(segId)}</p>`;
   } else {
     const safeText = esc(seg.text);
     const safeQ = esc(quote);

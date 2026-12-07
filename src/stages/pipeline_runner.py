@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from pathlib import Path
 from typing import Any, Callable
@@ -520,6 +521,24 @@ def run_stages_2_to_8(
     if not all_events and chunk_errors:
         raise RuntimeError(f"所有分段抽取均失败（{len(chunk_errors)}/{len(chunks)}），首个错误：{chunk_errors[0]}")
 
+    # Sort events & mentions chronologically when explicit years/ages exist to prevent flashback leakage
+    def _chrono_key(pair_with_idx: tuple[int, dict[str, Any], dict[str, Any]]) -> tuple[int, int, int]:
+        orig_idx, _ev, tm = pair_with_idx
+        yr = _extract_year((tm.get("event_time") or {}).get("start"))
+        ag = (tm.get("age") or {}).get("min") if isinstance(tm.get("age"), dict) else None
+        if yr is not None:
+            return (0, yr, orig_idx)
+        if ag is not None:
+            return (0, (birth_year + ag) if birth_year else (1800 + ag), orig_idx)
+        return (1, orig_idx, orig_idx)
+
+    paired = sorted(
+        [(i, ev, tm) for i, (ev, tm) in enumerate(zip(all_events, all_mentions))],
+        key=_chrono_key,
+    )
+    all_events = [p[1] for p in paired]
+    all_mentions = [p[2] for p in paired]
+
     for i in range(len(all_mentions) - 1):
         all_mentions[i]["relative_before"] = [all_mentions[i + 1]["time_id"]]
 
@@ -638,9 +657,25 @@ def run_stages_2_to_8(
     decision_indices = [i for i, e in enumerate(all_events) if e["event_type"] == "decision"]
     for d_idx, ev_pos in enumerate(decision_indices, 1):
         target_ev = all_events[ev_pos]
-        prior_events = all_events[:ev_pos]
-        hist_ids = [e["event_id"] for e in prior_events]
         tm = mentions_by_id.get(target_ev["time_id"]) or {}
+        target_year = _extract_year((tm.get("event_time") or {}).get("start"))
+        # Strictly exclude any prior event whose known year is strictly after target_year
+        prior_events = []
+        for cand in all_events[:ev_pos]:
+            ctm = mentions_by_id.get(cand["time_id"]) or {}
+            cyr = _extract_year((ctm.get("event_time") or {}).get("start"))
+            if target_year is not None and cyr is not None and cyr > target_year:
+                continue
+            prior_events.append(cand)
+        hist_ids = [e["event_id"] for e in prior_events]
+        prior_seg_ids = list(
+            {
+                x["segment_id"]
+                for e in prior_events
+                for x in (e["pre_decision"]["evidence"] + ((e.get("decision") or {}).get("evidence") or []))
+            }
+        )
+        prior_seg_map = {sid: seg_map[sid] for sid in prior_seg_ids if sid in seg_map}
         dims = deepcopy(prev_dims)
         cur_layers_by_key = deepcopy(prev_layers_by_key)
         if tm.get("age"):
@@ -693,7 +728,7 @@ def run_stages_2_to_8(
                     if key == "behavioral_patterns.conditional_rules":
                         if not isinstance(val, list) or not all(isinstance(x, dict) and x.get("condition") and x.get("response") for x in val):
                             continue
-                    ev_clean = _filter_verbatim_evidence(attr.get("evidence"), seg_map)
+                    ev_clean = _filter_verbatim_evidence(attr.get("evidence"), prior_seg_map, prior_seg_ids)
                     if not ev_clean:
                         continue
                     old_val = _get_nested(dims, key)
@@ -866,9 +901,8 @@ def run_stages_2_to_8(
         )
     _write_jsonl(run_dir / STAGE_FILES["stage_5"], samples)
 
-    # ---------------- Stage 6: Independent Verifier Model QC ----------------
-    report("stage_6", 85, f"Stage 6：独立质检模型（{cfg.verifier_model}）正在核验原文证据与防泄漏")
-    qc_rows: list[dict[str, Any]] = []
+    # ---------------- Stage 6: Independent Verifier Model QC (4x Parallel) ----------------
+    report("stage_6", 82, f"Stage 6：独立质检模型（{cfg.verifier_model}）正在并发核验 0/{len(samples)} 条样本")
     sys_s6 = (
         "You are an independent QA & anti-leakage auditor. Sparse profiles or null fields are EXPECTED and VALID for autobiographies. "
         "Mark 'reject' ONLY for genuine errors: wrong_subject (action done by someone else), unsupported_fact, unsupported_label, "
@@ -876,7 +910,8 @@ def run_stages_2_to_8(
         "Otherwise mark 'pass'. Return ONLY valid JSON: "
         '{"status": "pass|needs_review|reject", "issues": [{"code": "...", "field": "...", "detail": "..."}]}'
     )
-    for s in samples:
+
+    def _verify_one(s: dict[str, Any]) -> dict[str, Any]:
         ev = events_by_id[s["target_event_id"]]
         ev_seg_ids = list({x["segment_id"] for x in (ev["pre_decision"]["evidence"] + (ev["decision"] or {}).get("evidence", []))})
         source_ctx = "\n".join(f"[{sid}]: {seg_map.get(sid, '')[:900]}" for sid in ev_seg_ids[:3])
@@ -894,9 +929,22 @@ def run_stages_2_to_8(
                     "future_leakage", "label_leakage", "duplicate_event", "invalid_options",
                 ):
                     v_issues.append({"code": qi["code"], "field": str(qi.get("field") or "input"), "detail": str(qi.get("detail") or "")})
-            qc_rows.append({"sample_id": s["sample_id"], "status": st, "issues": v_issues, "reviewer_id": cfg.verifier_model})
+            return {"sample_id": s["sample_id"], "status": st, "issues": v_issues, "reviewer_id": cfg.verifier_model}
         except Exception:
-            qc_rows.append({"sample_id": s["sample_id"], "status": "needs_review", "issues": [], "reviewer_id": cfg.verifier_model})
+            return {"sample_id": s["sample_id"], "status": "needs_review", "issues": [], "reviewer_id": cfg.verifier_model}
+
+    qc_by_id: dict[str, dict[str, Any]] = {}
+    if samples:
+        done_cnt = 0
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {pool.submit(_verify_one, s): s["sample_id"] for s in samples}
+            for fut in as_completed(futs):
+                row = fut.result()
+                qc_by_id[row["sample_id"]] = row
+                done_cnt += 1
+                pct = 82 + int(12 * done_cnt / len(samples))
+                report("stage_6", pct, f"Stage 6：独立质检模型（{cfg.verifier_model}）已核验 {done_cnt}/{len(samples)} 条样本")
+    qc_rows = [qc_by_id[s["sample_id"]] for s in samples]
 
     _write_jsonl(run_dir / STAGE_FILES["stage_6"], qc_rows)
     _write_jsonl(run_dir / STAGE_FILES["stage_7"], [])
