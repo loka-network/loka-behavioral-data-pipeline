@@ -454,7 +454,21 @@ def run_stages_2_to_8(
             tsrc = re_ev.get("time_source") if re_ev.get("time_source") in (
                 "explicit_year", "explicit_date", "explicit_age", "life_stage", "relative_order", "unknown"
             ) else "unknown"
-            event_time_clean = {"start": et.get("start"), "end": et.get("end"), "precision": precision}
+            et_start = et.get("start")
+            et_end = et.get("end")
+            # Regex fallback: if LLM missed an explicit 4-digit year in time_evidence, recover it
+            if not _extract_year(et_start):
+                for tev in time_ev:
+                    y_hit = _extract_year(tev.get("quote"))
+                    if y_hit and (birth_year is None or y_hit >= birth_year):
+                        et_start = f"{y_hit}-01-01"
+                        et_end = et_end or f"{y_hit}-12-31"
+                        if precision == "unknown":
+                            precision = "year"
+                        if tsrc == "unknown":
+                            tsrc = "explicit_year"
+                        break
+            event_time_clean = {"start": et_start, "end": et_end, "precision": precision}
             age_clean = _derive_age(event_time_clean, re_ev.get("age"), birth_year)
 
             all_mentions.append(
@@ -671,21 +685,40 @@ def run_stages_2_to_8(
             },
         )
 
-    whitelist_text = "\n".join(f"- {k}: {desc}" for k, desc in ALLOWED_PROFILE_KEYS.items())
+    # Compact core whitelist for Stage 4A so prompt stays focused and never truncates
+    core_keys_list = [
+        "demographics.education",
+        "demographics.occupation",
+        "social_relationships.family",
+        "social_relationships.intimate",
+        "social_relationships.workplace",
+        "socioeconomic_state.assets",
+        "socioeconomic_state.income",
+        "moral_values.integrity",
+        "moral_values.rule_orientation",
+        "personal_values.family",
+        "personal_values.achievement",
+        "emotional_patterns.coping_with_setbacks",
+        "emotional_patterns.emotion_regulation",
+        "risk_preferences.career",
+        "life_goals.career",
+        "life_goals.family",
+        "behavioral_patterns.conditional_rules",
+    ]
+    whitelist_text = "\n".join(f"- {k}: {ALLOWED_PROFILE_KEYS[k]}" for k in core_keys_list)
     sys_s4a = (
-        "You are a temporal profile builder. Given ONLY prior events strictly BEFORE the target decision, "
-        "extract observed profile attributes using ONLY keys from the ALLOWED KEYS list below. "
-        "NEVER invent custom keys (such as demographics.birth_date or education.early_textbook). "
-        "NEVER invent numeric Big Five scores. Every attribute must cite verbatim evidence from the prior events. "
+        "You are a temporal profile builder. Extract or update observed attributes about the main subject "
+        "STRICTLY from the provided pre-cutoff source segments using ONLY keys from the ALLOWED KEYS list. "
+        "Every quote MUST be copied verbatim from SOURCE SEGMENTS. "
         f"{lang_rule} Return ONLY valid JSON."
     )
 
+    stage4a_errors: list[str] = []
     decision_indices = [i for i, e in enumerate(all_events) if e["event_type"] == "decision"]
     for d_idx, ev_pos in enumerate(decision_indices, 1):
         target_ev = all_events[ev_pos]
         tm = mentions_by_id.get(target_ev["time_id"]) or {}
         target_year = _extract_year((tm.get("event_time") or {}).get("start"))
-        # Strictly exclude any prior event whose known year is strictly after target_year
         prior_events = []
         for cand in all_events[:ev_pos]:
             ctm = mentions_by_id.get(cand["time_id"]) or {}
@@ -700,73 +733,55 @@ def run_stages_2_to_8(
         ]
         target_min_ord = min((_seg_order(s) for s in target_ev_sids), default=999999)
 
-        # Also collect profile-rich background segments strictly before target_min_ord (zero future leakage)
+        # Select up to 6 profile-rich background segments strictly before target_min_ord
         bg_segs = [
             s
             for s in segments
             if _seg_order(s["segment_id"]) < target_min_ord and _PROFILE_SIGNAL_RE.search(s["text"])
         ]
-        # Sample up to 8 evenly spaced pre-cutoff background segments
-        if len(bg_segs) > 8:
-            step = len(bg_segs) / 8
-            bg_segs = [bg_segs[int(i * step)] for i in range(8)]
+        if len(bg_segs) > 6:
+            step = len(bg_segs) / 6
+            bg_segs = [bg_segs[int(i * step)] for i in range(6)]
 
-        prior_seg_ids = list(
-            {
-                x["segment_id"]
-                for e in prior_events
-                for x in (e["pre_decision"]["evidence"] + ((e.get("decision") or {}).get("evidence") or []))
-            }
-            | {s["segment_id"] for s in bg_segs}
-        )
-        prior_seg_map = {sid: seg_map[sid] for sid in prior_seg_ids if sid in seg_map}
+        ev_sids_ordered = [
+            x["segment_id"]
+            for e in prior_events[-5:]
+            for x in (e["pre_decision"]["evidence"][:1] + ((e.get("decision") or {}).get("evidence") or [])[:1])
+        ]
+        seen_sids: set[str] = set()
+        source_segs_for_prompt: list[dict[str, str]] = []
+        for sid in [s["segment_id"] for s in bg_segs] + ev_sids_ordered:
+            if sid in seg_map and sid not in seen_sids and _seg_order(sid) < target_min_ord:
+                seen_sids.add(sid)
+                source_segs_for_prompt.append({"segment_id": sid, "text": seg_map[sid][:550]})
+        source_segs_for_prompt = source_segs_for_prompt[:10]
+
+        prior_seg_ids = [s["segment_id"] for s in source_segs_for_prompt]
+        prior_seg_map = {s["segment_id"]: seg_map[s["segment_id"]] for s in source_segs_for_prompt}
         dims = deepcopy(prev_dims)
         cur_layers_by_key = deepcopy(prev_layers_by_key)
-        # Never inherit a stale age from a previous snapshot when target age is unknown
         dims["demographics"]["age"] = tm["age"]["min"] if tm.get("age") else None
 
         changes: list[dict[str, Any]] = []
-        if prior_events or bg_segs:
+        if source_segs_for_prompt:
             report(
                 "stage_4a",
                 55 + int(18 * d_idx / max(len(decision_indices), 1)),
                 f"Stage 4A：构建截点画像 {d_idx}/{len(decision_indices)}（目标事件 {target_ev['event_id']}）",
             )
-            selected_prior = prior_events if len(prior_events) <= 8 else (prior_events[:2] + prior_events[-6:])
-            hist_brief = [
-                {
-                    "event_id": e["event_id"],
-                    "situation": e["pre_decision"]["situation"],
-                    "action": (e.get("decision") or {}).get("action"),
-                    "motivations": (e.get("decision") or {}).get("reported_motivations"),
-                    "evidence": e["pre_decision"]["evidence"][:2] + ((e.get("decision") or {}).get("evidence") or [])[:1],
-                }
-                for e in selected_prior
-            ]
-            bg_brief = [{"segment_id": s["segment_id"], "text": s["text"][:600]} for s in bg_segs]
-            ev_seg_brief = [
-                {"segment_id": sid, "text": prior_seg_map[sid][:600]}
-                for sid in prior_seg_ids[:10]
-                if sid in prior_seg_map and sid not in {s["segment_id"] for s in bg_segs}
-            ]
             p_prompt = (
-                f"Target cutoff: BEFORE {target_ev['event_id']}. ONLY use the VERBATIM SOURCE SEGMENTS below.\n"
-                f"ALLOWED KEYS (you MUST pick keys ONLY from this exact list):\n{whitelist_text}\n\n"
-                "Extract or UPDATE all clearly supported attributes up to this cutoff (prioritize: demographics.occupation, "
-                "demographics.education, social_relationships.family, social_relationships.intimate, social_relationships.workplace, "
-                "socioeconomic_state.assets, moral_values.integrity, moral_values.rule_orientation, personal_values.family, "
-                "emotional_patterns.coping_with_setbacks, risk_preferences.career, life_goals.career, behavioral_patterns.conditional_rules).\n"
-                "CRITICAL: Every 'quote' MUST be copied EXACTLY from VERBATIM SOURCE SEGMENTS below (never paraphrase).\n"
+                f"Subject: {subject_name}. Cutoff: BEFORE {target_ev['event_id']}.\n"
+                f"ALLOWED KEYS:\n{whitelist_text}\n\n"
+                "Extract up to 10 clearly supported attributes from SOURCE SEGMENTS below (be concise; each quote must be a verbatim substring of its segment_id).\n"
                 "Return JSON:\n"
                 '{"attributes": [{"layer": "identity_attributes|long_term_dispositions|life_stage_attributes|situational_states", '
-                '"key": "EXACT_KEY_FROM_ALLOWED_KEYS", "value": "concise string (or [{condition,response}] for conditional_rules)", '
-                '"confidence": "high|medium|low", "evidence_event_ids": ["E..."], '
-                '"evidence": [{"segment_id": "SEG...", "quote": "exact substring from VERBATIM SOURCE SEGMENTS"}]}]}\n\n'
-                f"PRIOR EVENT SUMMARIES (context only, do not quote from here):\n{json.dumps(hist_brief, ensure_ascii=False)}\n\n"
-                f"VERBATIM SOURCE SEGMENTS (copy quotes ONLY from here):\n{json.dumps(bg_brief + ev_seg_brief, ensure_ascii=False)}"
+                '"key": "EXACT_KEY", "value": "concise string (or [{condition,response}] for conditional_rules)", '
+                '"confidence": "high|medium|low", '
+                '"evidence": [{"segment_id": "SEG...", "quote": "verbatim substring"}]}]}\n\n'
+                f"SOURCE SEGMENTS:\n{json.dumps(source_segs_for_prompt, ensure_ascii=False)}"
             )
             try:
-                pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=4096)
+                pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=8192)
                 for attr in (pres.get("attributes") or []) if isinstance(pres, dict) else []:
                     if not isinstance(attr, dict):
                         continue
@@ -795,12 +810,12 @@ def run_stages_2_to_8(
                             "value": val,
                             "evidence_type": "explicit_statement",
                             "confidence": attr.get("confidence") if attr.get("confidence") in ("high", "medium", "low") else "medium",
-                            "evidence_event_ids": [h for h in (attr.get("evidence_event_ids") or []) if h in hist_ids],
+                            "evidence_event_ids": hist_ids[-3:],
                             "evidence": ev_clean,
                         },
                     )
-            except Exception:
-                pass
+            except Exception as e:
+                stage4a_errors.append(f"{target_ev['event_id']}: {e}")
 
         layers: dict[str, list[dict[str, Any]]] = {
             "identity_attributes": [],
@@ -1035,6 +1050,7 @@ def run_stages_2_to_8(
         "schema_version": "1.1",
         "source": source,
         "models_used": {"extractor": cfg.extractor_model, "verifier": cfg.verifier_model},
+        "stage4a_errors": stage4a_errors,
         "counts": {
             "segments": len(segments),
             "temporal_mentions": len(all_mentions),
