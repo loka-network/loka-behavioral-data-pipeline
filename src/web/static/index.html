@@ -1021,15 +1021,19 @@ function viewStage6(d) {
       <h3 style="margin:0 0 10px;font-size:15px;">样本人工复核工作台（写回 06_qc.jsonl 并自动同步 08_training_samples.jsonl）</h3>
       ${!d.samples.length ? '<p style="color:var(--muted)">暂无候选样本</p>' : `
         <table>
-          <thead><tr><th>sample_id</th><th>任务</th><th>当前状态</th><th>审核人</th><th>人工操作</th></tr></thead>
+          <thead><tr><th>sample_id</th><th>任务</th><th>当前状态</th><th>质检理由 / 问题详情</th><th>审核人</th><th>人工操作</th></tr></thead>
           <tbody>
             ${d.samples.map(s => {
-              const q = qcMap[s.sample_id] || { status: 'needs_review', reviewer_id: null };
+              const q = qcMap[s.sample_id] || { status: 'needs_review', reviewer_id: null, issues: [] };
               const b = q.status === 'pass' ? 'b-green' : (q.status === 'reject' ? 'b-red' : 'b-amber');
+              const issueHtml = (q.issues && q.issues.length)
+                ? q.issues.map(it => `<div style="font-size:12px;margin-bottom:3px;"><span class="badge b-red">${esc(it.code)}</span> <code>${esc(it.field)}</code>: ${esc(it.detail)}</div>`).join('')
+                : '<span style="font-size:12px;color:var(--muted);">无问题</span>';
               return `<tr>
                 <td><strong>${esc(s.sample_id)}</strong></td>
                 <td><span class="badge b-blue">${esc(s.task)}</span></td>
                 <td><span class="badge ${b}">${esc(q.status)}</span></td>
+                <td>${issueHtml}</td>
                 <td>${esc(q.reviewer_id || '-')}</td>
                 <td style="display:flex;gap:6px;">
                   <button class="sm pass" onclick="setQc('${esc(s.sample_id)}','pass')">✓ 通过</button>

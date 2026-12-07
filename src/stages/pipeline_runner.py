@@ -534,20 +534,33 @@ def run_stages_2_to_8(
     if not all_events and chunk_errors:
         raise RuntimeError(f"所有分段抽取均失败（{len(chunk_errors)}/{len(chunks)}），首个错误：{chunk_errors[0]}")
 
-    # Sort events & mentions chronologically when explicit years/ages exist to prevent flashback leakage
-    def _chrono_key(pair_with_idx: tuple[int, dict[str, Any], dict[str, Any]]) -> tuple[int, int, int]:
-        orig_idx, _ev, tm = pair_with_idx
+    # Chronological sort that keeps undated events anchored near their narrative neighbors
+    # instead of pushing them after the final dated event (which caused future leakage!)
+    def _effective_year(tm: dict[str, Any]) -> int | None:
         yr = _extract_year((tm.get("event_time") or {}).get("start"))
-        ag = (tm.get("age") or {}).get("min") if isinstance(tm.get("age"), dict) else None
         if yr is not None:
-            return (0, yr, orig_idx)
-        if ag is not None:
-            return (0, (birth_year + ag) if birth_year else (1800 + ag), orig_idx)
-        return (1, orig_idx, orig_idx)
+            return yr
+        ag = (tm.get("age") or {}).get("min") if isinstance(tm.get("age"), dict) else None
+        if ag is not None and birth_year is not None:
+            return birth_year + ag
+        return None
+
+    eff_years: list[int | None] = [_effective_year(tm) for tm in all_mentions]
+    # Interpolate missing years from nearest preceding known year so undated events stay in place
+    interpolated: list[float] = []
+    last_known: float | None = None
+    first_known = next((float(y) for y in eff_years if y is not None), 1900.0)
+    for idx, y in enumerate(eff_years):
+        if y is not None:
+            last_known = float(y)
+            interpolated.append(float(y))
+        else:
+            base = last_known if last_known is not None else first_known
+            interpolated.append(base + 0.001 * (idx + 1))
 
     paired = sorted(
-        [(i, ev, tm) for i, (ev, tm) in enumerate(zip(all_events, all_mentions))],
-        key=_chrono_key,
+        [(i, ev, tm, interpolated[i]) for i, (ev, tm) in enumerate(zip(all_events, all_mentions))],
+        key=lambda x: (x[3], x[0]),
     )
     all_events = [p[1] for p in paired]
     all_mentions = [p[2] for p in paired]
@@ -709,8 +722,8 @@ def run_stages_2_to_8(
         prior_seg_map = {sid: seg_map[sid] for sid in prior_seg_ids if sid in seg_map}
         dims = deepcopy(prev_dims)
         cur_layers_by_key = deepcopy(prev_layers_by_key)
-        if tm.get("age"):
-            dims["demographics"]["age"] = tm["age"]["min"]
+        # Never inherit a stale age from a previous snapshot when target age is unknown
+        dims["demographics"]["age"] = tm["age"]["min"] if tm.get("age") else None
 
         changes: list[dict[str, Any]] = []
         if prior_events or bg_segs:
@@ -730,21 +743,27 @@ def run_stages_2_to_8(
                 }
                 for e in selected_prior
             ]
-            bg_brief = [{"segment_id": s["segment_id"], "text": s["text"][:500]} for s in bg_segs]
+            bg_brief = [{"segment_id": s["segment_id"], "text": s["text"][:600]} for s in bg_segs]
+            ev_seg_brief = [
+                {"segment_id": sid, "text": prior_seg_map[sid][:600]}
+                for sid in prior_seg_ids[:10]
+                if sid in prior_seg_map and sid not in {s["segment_id"] for s in bg_segs}
+            ]
             p_prompt = (
-                f"Target cutoff: BEFORE {target_ev['event_id']}. ONLY use the prior events and pre-cutoff background segments below.\n"
+                f"Target cutoff: BEFORE {target_ev['event_id']}. ONLY use the VERBATIM SOURCE SEGMENTS below.\n"
                 f"ALLOWED KEYS (you MUST pick keys ONLY from this exact list):\n{whitelist_text}\n\n"
-                "Extract all clearly supported attributes (prioritize: demographics.occupation, demographics.education, "
-                "social_relationships.family, social_relationships.intimate, social_relationships.workplace, "
+                "Extract or UPDATE all clearly supported attributes up to this cutoff (prioritize: demographics.occupation, "
+                "demographics.education, social_relationships.family, social_relationships.intimate, social_relationships.workplace, "
                 "socioeconomic_state.assets, moral_values.integrity, moral_values.rule_orientation, personal_values.family, "
                 "emotional_patterns.coping_with_setbacks, risk_preferences.career, life_goals.career, behavioral_patterns.conditional_rules).\n"
+                "CRITICAL: Every 'quote' MUST be copied EXACTLY from VERBATIM SOURCE SEGMENTS below (never paraphrase).\n"
                 "Return JSON:\n"
                 '{"attributes": [{"layer": "identity_attributes|long_term_dispositions|life_stage_attributes|situational_states", '
                 '"key": "EXACT_KEY_FROM_ALLOWED_KEYS", "value": "concise string (or [{condition,response}] for conditional_rules)", '
                 '"confidence": "high|medium|low", "evidence_event_ids": ["E..."], '
-                '"evidence": [{"segment_id": "SEG...", "quote": "exact substring from provided texts"}]}]}\n\n'
-                f"PRIOR EVENTS:\n{json.dumps(hist_brief, ensure_ascii=False)}\n\n"
-                f"PRE-CUTOFF BACKGROUND SEGMENTS:\n{json.dumps(bg_brief, ensure_ascii=False)}"
+                '"evidence": [{"segment_id": "SEG...", "quote": "exact substring from VERBATIM SOURCE SEGMENTS"}]}]}\n\n'
+                f"PRIOR EVENT SUMMARIES (context only, do not quote from here):\n{json.dumps(hist_brief, ensure_ascii=False)}\n\n"
+                f"VERBATIM SOURCE SEGMENTS (copy quotes ONLY from here):\n{json.dumps(bg_brief + ev_seg_brief, ensure_ascii=False)}"
             )
             try:
                 pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=4096)
