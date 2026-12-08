@@ -299,6 +299,8 @@ const STATE = {
   exportData: null,
   currentJob: null,
   jobTimer: null,
+  batchTimer: null,
+  batchOpts: { source_type: 'books', tier: 'A_recommended', limit: 20, workers: 2, skip_completed: true },
 };
 
 function esc(s) {
@@ -397,6 +399,16 @@ async function renderMain() {
 function renderDashboard(el) {
   const cs = STATE.overview?.catalog_summary || {};
   const runs = STATE.overview?.runs || [];
+  const batch = STATE.overview?.batch_status || { status: 'idle' };
+  const isBatchRunning = batch.status === 'running' || batch.status === 'stopping';
+  const doneAll = (batch.completed || 0) + (batch.skipped || 0) + (batch.failed || 0);
+  const batchPct = batch.total ? Math.round((doneAll / batch.total) * 100) : 0;
+  const bo = STATE.batchOpts;
+  if (isBatchRunning) startBatchPolling();
+  const totalReadySamples = runs
+    .filter(r => r.run_id !== 'demo_B001_P001')
+    .reduce((acc, r) => acc + (r.stage_status?.stage_8_samples?.count || 0), 0);
+
   el.innerHTML = `
     <div class="grid-4">
       <div class="card">
@@ -410,18 +422,79 @@ function renderDashboard(el) {
         <div class="stat-sub">A级推荐 <strong style="color:var(--green)">${cs.interviews_recommended ?? 0}</strong> · B级候选 ${cs.interviews_candidate ?? 0}</div>
       </div>
       <div class="card">
-        <div class="stat-label">已接入 Pipeline 实例</div>
-        <div class="stat-value">${runs.length}</div>
-        <div class="stat-sub">全部通过校验：${runs.filter(r => r.valid).length} / ${runs.length}</div>
+        <div class="stat-label">已接入实例 / 累计可训样本</div>
+        <div class="stat-value">${runs.length} <span style="font-size:15px;color:var(--green);">/ ${totalReadySamples} 条</span></div>
+        <div class="stat-sub">不含示例 B001 · 通过校验 ${runs.filter(r => r.valid).length}/${runs.length}</div>
       </div>
       <div class="card">
-        <div class="stat-label">快捷操作</div>
-        <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="primary sm" onclick="openView('books')">筛选自传</button>
-          <button class="primary sm" onclick="openView('interviews')">筛选访谈</button>
+        <div class="stat-label">一键合并导出全量训练集</div>
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;">
+          <button class="sm pass" onclick="downloadAllExport('raw')">⬇ 原版 JSONL</button>
+          <button class="sm pass" onclick="downloadAllExport('messages')">⬇ Messages</button>
           <button class="sm" onclick="rerunScreen()">重扫本地库</button>
         </div>
       </div>
+    </div>
+
+    <div class="card" style="border-color:${isBatchRunning?'var(--primary)':'var(--border)'};">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:10px;">
+        <div>
+          <strong style="font-size:15px;">🚀 后台全自动批量处理队列（不用盯着，关掉网页也继续在服务器跑）</strong>
+          <div style="font-size:12px;color:var(--muted);margin-top:2px;">自动完成 Stage 0–1 切分 + Stage 2–8 抽取与独立质检，自动跳过已完成项、单本报错自动跳过不中断。</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;">
+          ${isBatchRunning
+            ? `<button class="sm reject" onclick="stopBatchQueue()">⏹ 停止队列</button>`
+            : `<button class="primary" onclick="startBatchQueue()">▶ 启动后台批量处理</button>`}
+        </div>
+      </div>
+      <div class="toolbar" style="margin-bottom:10px;">
+        <select ${isBatchRunning?'disabled':''} onchange="STATE.batchOpts.source_type=this.value;">
+          <option value="books" ${bo.source_type==='books'?'selected':''}>📚 自传书库</option>
+          <option value="interviews" ${bo.source_type==='interviews'?'selected':''}>🎙️ 访谈语料</option>
+        </select>
+        <select ${isBatchRunning?'disabled':''} onchange="STATE.batchOpts.tier=this.value;">
+          <option value="A_recommended" ${bo.tier==='A_recommended'?'selected':''}>仅 A 级推荐</option>
+          <option value="B_candidate" ${bo.tier==='B_candidate'?'selected':''}>仅 B 级候选</option>
+          <option value="all" ${bo.tier==='all'?'selected':''}>全部等级</option>
+        </select>
+        <select ${isBatchRunning?'disabled':''} onchange="STATE.batchOpts.limit=parseInt(this.value,10);">
+          <option value="10" ${bo.limit===10?'selected':''}>最多跑 10 本</option>
+          <option value="20" ${bo.limit===20?'selected':''}>最多跑 20 本</option>
+          <option value="50" ${bo.limit===50?'selected':''}>最多跑 50 本</option>
+          <option value="500" ${bo.limit===500?'selected':''}>全部跑完（上限 500）</option>
+        </select>
+        <select ${isBatchRunning?'disabled':''} onchange="STATE.batchOpts.workers=parseInt(this.value,10);">
+          <option value="1" ${bo.workers===1?'selected':''}>1 本并发</option>
+          <option value="2" ${bo.workers===2?'selected':''}>2 本并发（推荐）</option>
+          <option value="3" ${bo.workers===3?'selected':''}>3 本并发（更快）</option>
+        </select>
+        <label style="font-size:12px;display:flex;align-items:center;gap:4px;cursor:pointer;">
+          <input type="checkbox" ${bo.skip_completed?'checked':''} ${isBatchRunning?'disabled':''} onchange="STATE.batchOpts.skip_completed=this.checked;" />
+          自动跳过已完成（断点续跑）
+        </label>
+      </div>
+      ${batch.status !== 'idle' ? `
+        <div style="background:#f8fafc;border:1px solid var(--border);border-radius:8px;padding:10px 12px;">
+          <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;">
+            <span>
+              状态：<span class="badge ${isBatchRunning?'b-blue':(batch.status==='done'?'b-green':'b-amber')}">${esc(batch.status)}</span>
+              · 完成 <strong>${batch.completed}</strong> · 跳过 <strong>${batch.skipped}</strong> · 失败 <strong style="color:var(--red)">${batch.failed}</strong> / 共 ${batch.total} 本
+              · 累计合格样本 <strong style="color:var(--green)">${batch.total_samples} 条</strong>
+            </span>
+            <strong>${batchPct}%</strong>
+          </div>
+          <div class="bar-bg" style="margin-bottom:8px;"><div class="bar-fill" style="width:${batchPct}%;background:${batch.status==='done'?'var(--green)':'var(--primary)'}"></div></div>
+          ${(batch.active_items || []).length ? `
+            <div style="font-size:12px;margin-bottom:6px;">
+              <strong>正在处理：</strong>
+              ${batch.active_items.map(a => `<div style="margin-top:2px;color:var(--primary);">⏳ ${esc(a.title)} — ${esc(a.msg)}</div>`).join('')}
+            </div>` : ''}
+          ${(batch.recent_logs || []).length ? `
+            <div style="font-size:11px;color:var(--muted);max-height:110px;overflow-y:auto;line-height:1.6;">
+              ${batch.recent_logs.slice(0, 8).map(l => `<div>${esc(l)}</div>`).join('')}
+            </div>` : ''}
+        </div>` : ''}
     </div>
     <div class="card">
       <h3 style="margin:0 0 12px;font-size:15px;">已接入实例各阶段状态总览（Stage 0 → Stage 8）</h3>
@@ -456,6 +529,69 @@ async function rerunScreen() {
   setStatus('正在重新扫描 ~/datasets/ ...');
   await api('/api/screen', { method: 'POST' });
   await refreshAll();
+}
+
+async function startBatchQueue() {
+  try {
+    const res = await api('/api/batch/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(STATE.batchOpts),
+    });
+    STATE.overview.batch_status = res.batch;
+    renderMain();
+    startBatchPolling();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+async function stopBatchQueue() {
+  try {
+    const res = await api('/api/batch/stop', { method: 'POST' });
+    STATE.overview.batch_status = res.batch;
+    renderMain();
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+function startBatchPolling() {
+  if (STATE.batchTimer) return;
+  STATE.batchTimer = setInterval(async () => {
+    try {
+      const st = await api('/api/batch/status');
+      if (STATE.overview) STATE.overview.batch_status = st;
+      if (STATE.view === 'dashboard') {
+        STATE.overview = await api('/api/overview');
+        renderSidebarRuns();
+        renderMain();
+      }
+      if (st.status !== 'running' && st.status !== 'stopping') {
+        clearInterval(STATE.batchTimer);
+        STATE.batchTimer = null;
+        await refreshAll();
+      }
+    } catch (e) {
+      clearInterval(STATE.batchTimer);
+      STATE.batchTimer = null;
+    }
+  }, 3000);
+}
+
+async function downloadAllExport(fmt) {
+  const data = await api(`/api/export/all?format=${encodeURIComponent(fmt)}`);
+  if (!data.count) {
+    alert('目前还没有可导出的真实样本（不含 demo_B001_P001）');
+    return;
+  }
+  const lines = data.items.map(x => JSON.stringify(x)).join('\n') + '\n';
+  const blob = new Blob([lines], { type: 'application/jsonl;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `all_behavioral_samples_${fmt}_${data.count}.jsonl`;
+  a.click();
+  URL.revokeObjectURL(a.href);
 }
 
 async function renderCatalog(el, type) {

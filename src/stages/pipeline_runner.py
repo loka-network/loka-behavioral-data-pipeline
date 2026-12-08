@@ -380,9 +380,9 @@ def run_stages_2_to_8(
         f"{lang_rule} Return ONLY valid JSON."
     )
 
-    for idx, ch in enumerate(chunks, 1):
-        pct = 12 + int(36 * (idx - 1) / max(len(chunks), 1))
-        report("stage_2_3", pct, f"Stage 2–3：抽取时间锚点与高信号决策事件（分段 {idx}/{len(chunks)}，模型：{cfg.extractor_model}）")
+    # Parallelize Stage 2-3 chunk extraction (4x faster while preserving deterministic chunk order)
+    def _extract_chunk(idx_and_ch: tuple[int, list[dict[str, Any]]]) -> tuple[int, list[dict[str, Any]], str | None]:
+        idx, ch = idx_and_ch
         user_prompt = (
             f"Main Subject: {subject_name} (person_id={person_id}, birth_year={birth_year})\n"
             f"Allowed behavior_categories: {json.dumps(allowed_cats)}\n\n"
@@ -424,12 +424,30 @@ def run_stages_2_to_8(
         )
         try:
             res = client.chat_json(sys_s23, user_prompt, model=cfg.extractor_model, max_tokens=8192)
+            raw_events = res.get("events", []) if isinstance(res, dict) else []
+            return idx, raw_events, None
         except Exception as e:
-            chunk_errors.append(f"chunk {idx}: {e}")
-            continue
+            return idx, [], f"chunk {idx}: {e}"
 
+    chunk_results: dict[int, list[dict[str, Any]]] = {}
+    if chunks:
+        done_chunks = 0
+        report("stage_2_3", 12, f"Stage 2–3：4 路并发抽取时间锚点与决策事件（0/{len(chunks)}，模型：{cfg.extractor_model}）")
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = {pool.submit(_extract_chunk, (idx, ch)): idx for idx, ch in enumerate(chunks, 1)}
+            for fut in as_completed(futs):
+                idx, raw_evs, err = fut.result()
+                done_chunks += 1
+                pct = 12 + int(36 * done_chunks / len(chunks))
+                report("stage_2_3", pct, f"Stage 2–3：4 路并发抽取已完成 {done_chunks}/{len(chunks)} 分段（模型：{cfg.extractor_model}）")
+                if err:
+                    chunk_errors.append(err)
+                else:
+                    chunk_results[idx] = raw_evs
+
+    for idx, ch in enumerate(chunks, 1):
         chunk_sids = [s["segment_id"] for s in ch]
-        raw_events = res.get("events", []) if isinstance(res, dict) else []
+        raw_events = chunk_results.get(idx, [])
         for re_ev in raw_events:
             if not isinstance(re_ev, dict):
                 continue

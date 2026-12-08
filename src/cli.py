@@ -44,6 +44,13 @@ def main() -> None:
     p_serve.add_argument("--auth-user", default=os.environ.get("WORKBENCH_USER") or None)
     p_serve.add_argument("--auth-password", default=os.environ.get("WORKBENCH_PASSWORD") or None)
 
+    p_batch = sub.add_parser("batch", help="Run unattended batch Stage 0-8 processing")
+    p_batch.add_argument("--type", dest="source_type", choices=["books", "interviews"], default="books")
+    p_batch.add_argument("--tier", choices=["A_recommended", "B_candidate", "all"], default="A_recommended")
+    p_batch.add_argument("--limit", type=int, default=20)
+    p_batch.add_argument("--workers", type=int, default=2)
+    p_batch.add_argument("--no-skip", action="store_true", help="Re-run even if Stage 8 already exists")
+
     args = parser.parse_args()
     runs_root: Path = args.runs_root
     datasets_root: Path = args.datasets_root
@@ -79,6 +86,27 @@ def main() -> None:
             auth_user=args.auth_user,
             auth_password=args.auth_password,
         )
+    elif args.cmd == "batch":
+        import time
+        from src.stages.batch_runner import BatchQueueManager
+
+        mgr = BatchQueueManager(runs_root)
+        mgr.start(
+            source_type=args.source_type,
+            tier=args.tier,
+            limit=args.limit,
+            workers=args.workers,
+            skip_completed=not args.no_skip,
+        )
+        while True:
+            st = mgr.status()
+            print(
+                f"[{st['status']}] done={st['completed']} skip={st['skipped']} fail={st['failed']} / {st['total']} | samples={st['total_samples']}",
+                flush=True,
+            )
+            if st["status"] not in ("running", "stopping"):
+                break
+            time.sleep(5)
 
 
 if __name__ == "__main__":

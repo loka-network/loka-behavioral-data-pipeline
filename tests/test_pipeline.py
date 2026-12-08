@@ -253,6 +253,49 @@ class PipelinePhase1Tests(unittest.TestCase):
         for k in ALLOWED_PROFILE_KEYS:
             self.assertTrue(_set_nested(dims, k, "test_val"), msg=f"Whitelist key not in dimensions: {k}")
 
+    def test_batch_skip_completed_and_export_all(self) -> None:
+        import io
+        import json
+        from email.message import Message
+        from src.stages.batch_runner import is_run_completed
+        from src.web.server import make_handler
+
+        with tempfile.TemporaryDirectory() as tmp:
+            runs_root = Path(tmp) / "runs"
+            # Seed a real run folder (not demo_B001_P001)
+            real_run = runs_root / "upb_book_1"
+            real_run.mkdir(parents=True)
+            self.assertFalse(is_run_completed(real_run))
+            (real_run / "08_training_samples.jsonl").write_text(
+                json.dumps(
+                    {
+                        "sample_id": "S1",
+                        "task": "action",
+                        "input": {"temporal_context": {"age": 30, "life_stage": "early"}, "profile": {}, "history": [], "scenario": {"description": "x"}, "question": "q", "options": []},
+                        "output": {"value": "did y"},
+                        "metadata": {"group_id": "G1"},
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            self.assertTrue(is_run_completed(real_run))
+
+            handler_cls = make_handler(runs_root=runs_root)
+            h = handler_cls.__new__(handler_cls)
+            h.path = "/api/export/all?format=messages"
+            h.headers = Message()
+            h.wfile = io.BytesIO()
+            captured: list[int] = []
+            h.send_response = lambda code, *a, **kw: captured.append(int(code))
+            h.send_header = lambda *a, **kw: None
+            h.end_headers = lambda: None
+            h.do_GET()
+            self.assertEqual(captured[0], 200)
+            res = json.loads(h.wfile.getvalue().decode("utf-8"))
+            self.assertEqual(res["run_count"], 1)
+            self.assertEqual(res["count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

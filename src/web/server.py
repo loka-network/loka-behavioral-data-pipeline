@@ -18,6 +18,7 @@ from src.llm.client import LLMClient, load_llm_config, save_llm_config
 from src.schemas.constants import STAGE_FILES
 from src.schemas.validators import validate_run_dir
 from src.screener.scanner import DEFAULT_DATASETS_ROOT, write_screening_catalog
+from src.stages.batch_runner import BatchQueueManager
 from src.stages.pipeline_runner import run_stages_2_to_8
 from src.stages.stage0_1 import ingest_item_by_id
 from src.stages.stage8_export import format_samples_for_training
@@ -90,6 +91,7 @@ def make_handler(
     )
     jobs_lock = threading.Lock()
     jobs_state: dict[str, dict[str, Any]] = {}
+    batch_mgr = BatchQueueManager(runs_root)
 
     class WorkbenchHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -152,7 +154,40 @@ def make_handler(
             if path == "/api/overview":
                 cat_summary = _read_json(runs_root / "_catalog" / "summary.json") or {}
                 llm_pub = load_llm_config(runs_root).to_public_dict()
-                self._send_json({"catalog_summary": cat_summary, "runs": _list_runs(runs_root), "llm_config": llm_pub})
+                self._send_json(
+                    {
+                        "catalog_summary": cat_summary,
+                        "runs": _list_runs(runs_root),
+                        "llm_config": llm_pub,
+                        "batch_status": batch_mgr.status(),
+                    }
+                )
+                return
+
+            if path == "/api/batch/status":
+                self._send_json(batch_mgr.status())
+                return
+
+            if path == "/api/export/all":
+                fmt = (qs.get("format") or ["raw"])[0]
+                merged: list[dict[str, Any]] = []
+                run_count = 0
+                if runs_root.exists():
+                    for d in sorted(runs_root.iterdir()):
+                        if not d.is_dir() or d.name.startswith("_") or d.name == "demo_B001_P001":
+                            continue
+                        p8 = d / STAGE_FILES["stage_8_samples"]
+                        if p8.exists():
+                            rows = _read_jsonl(p8)
+                            if rows:
+                                run_count += 1
+                                merged.extend(rows)
+                try:
+                    formatted = format_samples_for_training(merged, fmt=fmt)
+                except ValueError as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                    return
+                self._send_json({"format": fmt, "run_count": run_count, "count": len(formatted), "items": formatted})
                 return
 
             if path == "/api/config/llm":
@@ -261,6 +296,26 @@ def make_handler(
             if path == "/api/screen":
                 summary = write_screening_catalog(runs_root, datasets_root)
                 self._send_json({"ok": True, "summary": summary})
+                return
+
+            if path == "/api/batch/start":
+                body = self._read_body_json()
+                try:
+                    st = batch_mgr.start(
+                        source_type=body.get("source_type", "books"),
+                        tier=body.get("tier", "A_recommended"),
+                        limit=int(body.get("limit", 20)),
+                        workers=int(body.get("workers", 2)),
+                        skip_completed=bool(body.get("skip_completed", True)),
+                        item_ids=body.get("item_ids"),
+                    )
+                    self._send_json({"ok": True, "batch": st})
+                except Exception as e:
+                    self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
+                return
+
+            if path == "/api/batch/stop":
+                self._send_json({"ok": True, "batch": batch_mgr.stop()})
                 return
 
             if path == "/api/config/llm":
