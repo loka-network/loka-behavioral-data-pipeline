@@ -1122,6 +1122,7 @@ function viewStage4A(d) {
           ${['identity_attributes','long_term_dispositions','life_stage_attributes','situational_states'].flatMap(l => p.layers?.[l] || []).map(item => `
             <div style="margin-top:6px;padding:7px;background:#f8fafc;border-radius:6px;border:1px solid var(--border);font-size:12px;">
               <code>${esc(item.key)}</code> = <strong>${esc(JSON.stringify(item.value))}</strong>
+              <span class="badge ${item.evidence_type==='behavior_inferred'?'b-purple':'b-blue'}">${item.evidence_type==='behavior_inferred'?'行为推理':item.evidence_type==='explicit_statement'?'原文陈述':esc(item.evidence_type||'explicit')}</span>
               <span class="badge b-green">${esc(item.confidence)}</span>
               <div style="margin-top:4px;">${renderEvidencePills(item.evidence)}</div>
             </div>

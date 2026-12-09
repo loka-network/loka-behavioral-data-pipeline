@@ -33,8 +33,6 @@ _FRONTMATTER_TEXT_RE = re.compile(
 
 
 def _is_frontmatter_paragraph(chap_title: str, p_text: str, p_idx: int, has_real_chapters: bool) -> bool:
-    if _FRONTMATTER_HEADING_RE.match(chap_title):
-        return True
     if chap_title == "Preface / Opening":
         if has_real_chapters and p_idx <= 15:
             return True
@@ -43,7 +41,10 @@ def _is_frontmatter_paragraph(chap_title: str, p_text: str, p_idx: int, has_real
         # Detect Table of Contents lines (many dots or trailing page numbers)
         if p_text.count("...") >= 2 or re.search(r"\bCHAPTER\s+[IVXLCDM\d]+\b.*\b\d{1,3}\s*$", p_text, re.I):
             return True
-    elif p_idx <= 3 and _FRONTMATTER_TEXT_RE.search(p_text):
+        return False
+    if _FRONTMATTER_HEADING_RE.match(chap_title):
+        return True
+    if p_idx <= 3 and _FRONTMATTER_TEXT_RE.search(p_text):
         return True
     return False
 

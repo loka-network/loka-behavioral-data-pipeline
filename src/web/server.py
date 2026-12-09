@@ -20,7 +20,7 @@ from src.schemas.constants import STAGE_FILES
 from src.schemas.validators import validate_run_dir
 from src.screener.scanner import DEFAULT_DATASETS_ROOT, write_screening_catalog
 from src.stages.batch_runner import BatchQueueManager
-from src.stages.pipeline_runner import _rule_check_sample_leakage, run_stages_2_to_8
+from src.stages.pipeline_runner import _is_cold_start_sample, _rule_check_sample_leakage, run_stages_2_to_8
 from src.stages.stage0_1 import ingest_item_by_id
 from src.stages.stage8_export import format_samples_for_training
 
@@ -171,6 +171,7 @@ def make_handler(
 
             if path == "/api/export/all":
                 fmt = (qs.get("format") or ["raw"])[0]
+                include_cold = (qs.get("include_cold_start") or ["0"])[0] == "1"
                 merged: list[dict[str, Any]] = []
                 run_count = 0
                 filtered_out = 0
@@ -181,7 +182,11 @@ def make_handler(
                         p8 = d / STAGE_FILES["stage_8_samples"]
                         if p8.exists():
                             rows = _read_jsonl(p8)
-                            clean_rows = [r for r in rows if not _rule_check_sample_leakage(r)]
+                            clean_rows = [
+                                r
+                                for r in rows
+                                if not _rule_check_sample_leakage(r) and (include_cold or not _is_cold_start_sample(r))
+                            ]
                             filtered_out += len(rows) - len(clean_rows)
                             if clean_rows:
                                 run_count += 1

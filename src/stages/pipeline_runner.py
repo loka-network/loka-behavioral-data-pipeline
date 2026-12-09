@@ -31,8 +31,6 @@ def _is_seg_frontmatter(seg: dict[str, Any], has_real_chapters: bool) -> bool:
     chap = str(seg.get("chapter") or "")
     text = str(seg.get("text") or "")
     p_idx = int(seg.get("paragraph") or 999)
-    if _FRONTMATTER_HEADING_RE.match(chap):
-        return True
     if chap == "Preface / Opening":
         if has_real_chapters and p_idx <= 15:
             return True
@@ -40,9 +38,33 @@ def _is_seg_frontmatter(seg: dict[str, Any], has_real_chapters: bool) -> bool:
             return True
         if text.count("...") >= 2 or re.search(r"\bCHAPTER\s+[IVXLCDM\d]+\b.*\b\d{1,3}\s*$", text, re.I):
             return True
-    elif p_idx <= 3 and _FRONTMATTER_TEXT_RE.search(text):
+        return False
+    if _FRONTMATTER_HEADING_RE.match(chap):
+        return True
+    if p_idx <= 3 and _FRONTMATTER_TEXT_RE.search(text):
         return True
     return False
+
+
+def _count_profile_fields(profile: dict[str, Any]) -> int:
+    """Count non-empty leaf attributes in a compact sample input.profile."""
+    cnt = 0
+    for _k, v in (profile or {}).items():
+        if isinstance(v, dict):
+            for _sk, sv in v.items():
+                if sv not in (None, [], {}):
+                    cnt += 1
+        elif v not in (None, [], {}):
+            cnt += 1
+    return cnt
+
+
+def _is_cold_start_sample(sample: dict[str, Any]) -> bool:
+    """Return True if a sample has no prior history or fewer than 2 non-empty profile attributes."""
+    inp = sample.get("input") or {}
+    hist = inp.get("history") or []
+    prof = inp.get("profile") or {}
+    return len(hist) == 0 or _count_profile_fields(prof) < 2
 
 
 def _rule_check_sample_leakage(sample: dict[str, Any]) -> list[dict[str, str]]:
@@ -774,8 +796,8 @@ def run_stages_2_to_8(
             },
         )
 
-    # Compact core whitelist for Stage 4A so prompt stays focused and never truncates
-    core_keys_list = [
+    # Pass 1: Factual life-stage & background keys (explicit_statement)
+    fact_keys_list = [
         "demographics.education",
         "demographics.occupation",
         "social_relationships.family",
@@ -783,24 +805,107 @@ def run_stages_2_to_8(
         "social_relationships.workplace",
         "socioeconomic_state.assets",
         "socioeconomic_state.income",
-        "moral_values.integrity",
-        "moral_values.rule_orientation",
-        "personal_values.family",
-        "personal_values.achievement",
-        "emotional_patterns.coping_with_setbacks",
-        "emotional_patterns.emotion_regulation",
-        "risk_preferences.career",
+        "socioeconomic_state.financial_pressure",
         "life_goals.career",
         "life_goals.family",
+        "life_goals.financial",
+    ]
+    fact_whitelist = "\n".join(f"- {k}: {ALLOWED_PROFILE_KEYS[k]}" for k in fact_keys_list)
+
+    # Pass 2: Behavioral disposition & personality reasoning keys (behavior_inferred / explicit_statement)
+    trait_keys_list = [
+        "personality.impulsivity",
+        "personality.self_control",
+        "cognitive_style.analytical",
+        "cognitive_style.independent_judgment",
+        "decision_style.decision_speed",
+        "conflict_style.cooperation",
+        "conflict_style.competition",
+        "risk_preferences.career",
+        "risk_preferences.financial",
+        "risk_preferences.social",
+        "moral_values.integrity",
+        "moral_values.fairness",
+        "moral_values.loyalty",
+        "moral_values.responsibility",
+        "moral_values.rule_orientation",
+        "personal_values.freedom",
+        "personal_values.achievement",
+        "personal_values.security",
+        "personal_values.family",
+        "emotional_patterns.stress_sensitivity",
+        "emotional_patterns.emotion_regulation",
+        "emotional_patterns.coping_with_setbacks",
+        "motivations.intrinsic",
         "behavioral_patterns.conditional_rules",
     ]
-    whitelist_text = "\n".join(f"- {k}: {ALLOWED_PROFILE_KEYS[k]}" for k in core_keys_list)
-    sys_s4a = (
-        "You are a temporal profile builder. Extract or update observed attributes about the main subject "
-        "STRICTLY from the provided pre-cutoff source segments using ONLY keys from the ALLOWED KEYS list. "
+    trait_whitelist = "\n".join(f"- {k}: {ALLOWED_PROFILE_KEYS[k]}" for k in trait_keys_list)
+
+    sys_s4a_facts = (
+        "You are a temporal profile builder. Extract or update factual life-stage attributes about the main subject "
+        "STRICTLY from the provided pre-cutoff source segments using ONLY keys from ALLOWED KEYS. "
         "Every quote MUST be copied verbatim from SOURCE SEGMENTS. "
         f"{lang_rule} Return ONLY valid JSON."
     )
+    sys_s4a_traits = (
+        "You are a behavioral psychologist inferring stable personality traits, values, decision/conflict/risk styles, "
+        "and conditional behavioral rules (how the subject typically acts in similar situations) STRICTLY from pre-cutoff history. "
+        "CRITICAL ANTI-HALLUCINATION RULES:\n"
+        "1. NEVER infer a stable personality trait from a single isolated mood or one-off reaction.\n"
+        "2. Only emit a trait when supported by EITHER (a) recurring evidence across >= 2 prior events/segments OR "
+        "(b) an explicit self-generalization by the subject (e.g. 'I always...', 'it was my habit...', 'my principle was...').\n"
+        "3. Use ONLY keys from ALLOWED TRAIT KEYS. Never invent numeric Big Five scores.\n"
+        "4. Every quote MUST be copied verbatim from SOURCE SEGMENTS.\n"
+        f"{lang_rule} Return ONLY valid JSON."
+    )
+
+    def _apply_profile_attrs(
+        raw_attrs: Any,
+        default_ev_type: str,
+        dims: dict[str, Any],
+        cur_layers_by_key: dict[str, tuple[str, dict[str, Any]]],
+        changes: list[dict[str, Any]],
+        prior_seg_map: dict[str, str],
+        prior_seg_ids: list[str],
+        hist_ids: list[str],
+    ) -> None:
+        if not isinstance(raw_attrs, list):
+            return
+        for attr in raw_attrs:
+            if not isinstance(attr, dict):
+                continue
+            key = str(attr.get("key") or "").strip()
+            val = attr.get("value")
+            layer = attr.get("layer")
+            if key not in ALLOWED_PROFILE_KEYS or val is None:
+                continue
+            if layer not in ("identity_attributes", "long_term_dispositions", "life_stage_attributes", "situational_states"):
+                layer = "long_term_dispositions" if key in trait_keys_list else "life_stage_attributes"
+            if key == "behavioral_patterns.conditional_rules":
+                if not isinstance(val, list) or not all(isinstance(x, dict) and x.get("condition") and x.get("response") for x in val):
+                    continue
+            ev_clean = _filter_verbatim_evidence(attr.get("evidence"), prior_seg_map, prior_seg_ids)
+            if not ev_clean:
+                continue
+            ev_type = attr.get("evidence_type")
+            if ev_type not in ("explicit_statement", "behavior_inferred", "standardized_measurement", "self_confirmed"):
+                ev_type = default_ev_type
+            old_val = _get_nested(dims, key)
+            if not _set_nested(dims, key, val):
+                continue
+            if old_val != val:
+                changes.append({"field": key, "from": old_val, "to": val, "evidence": ev_clean})
+            cur_layers_by_key[key] = (
+                layer,
+                {
+                    "key": key,
+                    "value": val,
+                    "evidence_type": ev_type,
+                    "confidence": attr.get("confidence") if attr.get("confidence") in ("high", "medium", "low") else "medium",
+                    "evidence_event_ids": hist_ids[-4:],
+                    "evidence": ev_clean,
+                },
+            )
 
     stage4a_errors: list[str] = []
     decision_indices = [i for i, e in enumerate(all_events) if e["event_type"] == "decision"]
@@ -808,19 +913,28 @@ def run_stages_2_to_8(
         target_ev = all_events[ev_pos]
         tm = mentions_by_id.get(target_ev["time_id"]) or {}
         target_year = _extract_year((tm.get("event_time") or {}).get("start"))
+        target_ev_sids = [
+            x["segment_id"]
+            for x in (target_ev["pre_decision"]["evidence"] + ((target_ev.get("decision") or {}).get("evidence") or []))
+        ]
+        target_min_ord = min((_seg_order(s) for s in target_ev_sids), default=999999)
+
+        # Hard dual cutoff: prior events must be BOTH chronologically <= target_year AND narratively < target_min_ord
         prior_events = []
         for cand in all_events[:ev_pos]:
             ctm = mentions_by_id.get(cand["time_id"]) or {}
             cyr = _extract_year((ctm.get("event_time") or {}).get("start"))
             if target_year is not None and cyr is not None and cyr > target_year:
                 continue
+            cand_sids = [
+                x["segment_id"]
+                for x in (cand["pre_decision"]["evidence"] + ((cand.get("decision") or {}).get("evidence") or []))
+            ]
+            cand_min_ord = min((_seg_order(s) for s in cand_sids), default=999999)
+            if cand_min_ord >= target_min_ord:
+                continue
             prior_events.append(cand)
         hist_ids = [e["event_id"] for e in prior_events]
-        target_ev_sids = [
-            x["segment_id"]
-            for x in (target_ev["pre_decision"]["evidence"] + ((target_ev.get("decision") or {}).get("evidence") or []))
-        ]
-        target_min_ord = min((_seg_order(s) for s in target_ev_sids), default=999999)
 
         # Select up to 6 profile-rich background segments strictly before target_min_ord
         bg_segs = [
@@ -834,7 +948,7 @@ def run_stages_2_to_8(
 
         ev_sids_ordered = [
             x["segment_id"]
-            for e in prior_events[-5:]
+            for e in prior_events[-6:]
             for x in (e["pre_decision"]["evidence"][:1] + ((e.get("decision") or {}).get("evidence") or [])[:1])
         ]
         seen_sids: set[str] = set()
@@ -856,55 +970,72 @@ def run_stages_2_to_8(
             report(
                 "stage_4a",
                 55 + int(18 * d_idx / max(len(decision_indices), 1)),
-                f"Stage 4A：构建截点画像 {d_idx}/{len(decision_indices)}（目标事件 {target_ev['event_id']}）",
+                f"Stage 4A：构建截点事实与性格画像 {d_idx}/{len(decision_indices)}（目标事件 {target_ev['event_id']}）",
             )
-            p_prompt = (
+            # Pass 1: Factual life-stage attributes
+            p_facts = (
                 f"Subject: {subject_name}. Cutoff: BEFORE {target_ev['event_id']}.\n"
-                f"ALLOWED KEYS:\n{whitelist_text}\n\n"
-                "Extract up to 10 clearly supported attributes from SOURCE SEGMENTS below (be concise; each quote must be a verbatim substring of its segment_id).\n"
-                "Return JSON:\n"
-                '{"attributes": [{"layer": "identity_attributes|long_term_dispositions|life_stage_attributes|situational_states", '
-                '"key": "EXACT_KEY", "value": "concise string (or [{condition,response}] for conditional_rules)", '
-                '"confidence": "high|medium|low", '
+                f"ALLOWED KEYS:\n{fact_whitelist}\n\n"
+                "Extract up to 8 factual attributes from SOURCE SEGMENTS below (each quote must be a verbatim substring of its segment_id).\n"
+                'Return JSON: {"attributes": [{"layer": "identity_attributes|life_stage_attributes|situational_states", '
+                '"key": "EXACT_KEY", "value": "concise string", "evidence_type": "explicit_statement", "confidence": "high|medium|low", '
                 '"evidence": [{"segment_id": "SEG...", "quote": "verbatim substring"}]}]}\n\n'
                 f"SOURCE SEGMENTS:\n{json.dumps(source_segs_for_prompt, ensure_ascii=False)}"
             )
             try:
-                pres = client.chat_json(sys_s4a, p_prompt, model=cfg.extractor_model, max_tokens=8192)
-                for attr in (pres.get("attributes") or []) if isinstance(pres, dict) else []:
-                    if not isinstance(attr, dict):
-                        continue
-                    key = str(attr.get("key") or "").strip()
-                    val = attr.get("value")
-                    layer = attr.get("layer")
-                    if key not in ALLOWED_PROFILE_KEYS or val is None:
-                        continue
-                    if layer not in ("identity_attributes", "long_term_dispositions", "life_stage_attributes", "situational_states"):
-                        layer = "life_stage_attributes"
-                    if key == "behavioral_patterns.conditional_rules":
-                        if not isinstance(val, list) or not all(isinstance(x, dict) and x.get("condition") and x.get("response") for x in val):
-                            continue
-                    ev_clean = _filter_verbatim_evidence(attr.get("evidence"), prior_seg_map, prior_seg_ids)
-                    if not ev_clean:
-                        continue
-                    old_val = _get_nested(dims, key)
-                    if not _set_nested(dims, key, val):
-                        continue
-                    if old_val != val:
-                        changes.append({"field": key, "from": old_val, "to": val, "evidence": ev_clean})
-                    cur_layers_by_key[key] = (
-                        layer,
-                        {
-                            "key": key,
-                            "value": val,
-                            "evidence_type": "explicit_statement",
-                            "confidence": attr.get("confidence") if attr.get("confidence") in ("high", "medium", "low") else "medium",
-                            "evidence_event_ids": hist_ids[-3:],
-                            "evidence": ev_clean,
-                        },
-                    )
+                pres = client.chat_json(sys_s4a_facts, p_facts, model=cfg.extractor_model, max_tokens=8192)
+                _apply_profile_attrs(
+                    pres.get("attributes") if isinstance(pres, dict) else [],
+                    "explicit_statement",
+                    dims,
+                    cur_layers_by_key,
+                    changes,
+                    prior_seg_map,
+                    prior_seg_ids,
+                    hist_ids,
+                )
             except Exception as e:
-                stage4a_errors.append(f"{target_ev['event_id']}: {e}")
+                stage4a_errors.append(f"{target_ev['event_id']}(facts): {e}")
+
+            # Pass 2: Personality, values, decision/conflict/risk style & conditional behavioral rules
+            if len(prior_events) >= 1 or len(source_segs_for_prompt) >= 3:
+                prior_actions_brief = [
+                    {
+                        "event_id": e["event_id"],
+                        "situation": e["pre_decision"]["situation"][:220],
+                        "action": (e.get("decision") or {}).get("action"),
+                        "motivations": (e.get("decision") or {}).get("reported_motivations"),
+                    }
+                    for e in prior_events[-6:]
+                ]
+                p_traits = (
+                    f"Subject: {subject_name}. Cutoff: BEFORE {target_ev['event_id']}.\n"
+                    f"ALLOWED TRAIT KEYS:\n{trait_whitelist}\n\n"
+                    "Infer up to 8 well-grounded personality dispositions, values, decision/conflict/risk styles, "
+                    "and behavioral_patterns.conditional_rules (as [{\"condition\": \"...\", \"response\": \"...\"}]) "
+                    "that help predict how this person acts in new dilemmas.\n"
+                    "Remember: Do NOT infer traits from one-off moods; cite verbatim quotes from SOURCE SEGMENTS.\n"
+                    'Return JSON: {"attributes": [{"layer": "long_term_dispositions", '
+                    '"key": "EXACT_KEY", "value": "concise string or [{condition,response}]", '
+                    '"evidence_type": "behavior_inferred|explicit_statement", "confidence": "high|medium|low", '
+                    '"evidence": [{"segment_id": "SEG...", "quote": "verbatim substring"}]}]}\n\n'
+                    f"PRIOR DECISIONS & EXPERIENCES (context only):\n{json.dumps(prior_actions_brief, ensure_ascii=False)}\n\n"
+                    f"SOURCE SEGMENTS (copy quotes ONLY from here):\n{json.dumps(source_segs_for_prompt, ensure_ascii=False)}"
+                )
+                try:
+                    tres = client.chat_json(sys_s4a_traits, p_traits, model=cfg.verifier_model, max_tokens=8192)
+                    _apply_profile_attrs(
+                        tres.get("attributes") if isinstance(tres, dict) else [],
+                        "behavior_inferred",
+                        dims,
+                        cur_layers_by_key,
+                        changes,
+                        prior_seg_map,
+                        prior_seg_ids,
+                        hist_ids,
+                    )
+                except Exception as e:
+                    stage4a_errors.append(f"{target_ev['event_id']}(traits): {e}")
 
         layers: dict[str, list[dict[str, Any]]] = {
             "identity_attributes": [],
@@ -1118,9 +1249,14 @@ def run_stages_2_to_8(
     _write_jsonl(run_dir / STAGE_FILES["stage_7"], [])
 
     # ---------------- Stage 8: Export & Temporal Holdout Split ----------------
-    report("stage_8", 95, "Stage 8：导出合格样本、时间留出划分与单人总览")
+    report("stage_8", 95, "Stage 8：导出合格样本（自动过滤冷启动空画像样本）、时间留出划分与单人总览")
     pass_ids = {r["sample_id"] for r in qc_rows if r["status"] == "pass"}
-    valid_samples = [s for s in samples if s["sample_id"] in pass_ids]
+    valid_samples = [
+        s for s in samples if s["sample_id"] in pass_ids and not _is_cold_start_sample(s)
+    ]
+    cold_start_filtered = sum(
+        1 for s in samples if s["sample_id"] in pass_ids and _is_cold_start_sample(s)
+    )
     _write_jsonl(run_dir / STAGE_FILES["stage_8_samples"], valid_samples)
 
     n_dec = len(decision_events)
@@ -1161,6 +1297,7 @@ def run_stages_2_to_8(
             "profiles": len(profiles),
             "labels": len(labels),
             "valid_original_samples": len(valid_samples),
+            "cold_start_filtered_samples": cold_start_filtered,
             "rejected_samples": sum(1 for r in qc_rows if r["status"] == "reject"),
             "pending_samples": sum(1 for r in qc_rows if r["status"] == "needs_review"),
         },

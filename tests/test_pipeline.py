@@ -271,9 +271,36 @@ class PipelinePhase1Tests(unittest.TestCase):
                     {
                         "sample_id": "S1",
                         "task": "action",
-                        "input": {"temporal_context": {"age": 30, "life_stage": "early"}, "profile": {}, "history": [], "scenario": {"description": "x"}, "question": "q", "options": []},
+                        "input": {
+                            "temporal_context": {"age": 30, "life_stage": "early"},
+                            "profile": {
+                                "demographics": {"sex": "male", "occupation": "teacher"},
+                                "moral_values": {"integrity": "high"},
+                            },
+                            "history": [{"event_id": "E001", "summary": "Taught at a country school."}],
+                            "scenario": {"description": "x"},
+                            "question": "q",
+                            "options": [],
+                        },
                         "output": {"value": "did y"},
                         "metadata": {"group_id": "G1"},
+                    }
+                )
+                + "\n"
+                + json.dumps(
+                    {
+                        "sample_id": "S2_COLD",
+                        "task": "motivation",
+                        "input": {
+                            "temporal_context": {"age": None, "life_stage": "early"},
+                            "profile": {},
+                            "history": [],
+                            "scenario": {"description": "cold start"},
+                            "question": "why?",
+                            "options": [],
+                        },
+                        "output": {"value": ["reason"]},
+                        "metadata": {"group_id": "G2"},
                     }
                 )
                 + "\n",
@@ -295,6 +322,21 @@ class PipelinePhase1Tests(unittest.TestCase):
             res = json.loads(h.wfile.getvalue().decode("utf-8"))
             self.assertEqual(res["run_count"], 1)
             self.assertEqual(res["count"], 1)
+            self.assertEqual(res["filtered_leakage_count"], 1)
+
+            # include_cold_start=1 returns both samples
+            h2 = handler_cls.__new__(handler_cls)
+            h2.path = "/api/export/all?format=messages&include_cold_start=1"
+            h2.headers = Message()
+            h2.wfile = io.BytesIO()
+            captured2: list[int] = []
+            h2.send_response = lambda code, *a, **kw: captured2.append(int(code))
+            h2.send_header = lambda *a, **kw: None
+            h2.end_headers = lambda: None
+            h2.do_GET()
+            self.assertEqual(captured2[0], 200)
+            res2 = json.loads(h2.wfile.getvalue().decode("utf-8"))
+            self.assertEqual(res2["count"], 2)
 
     def test_third_person_memoir_and_frontmatter_and_posthumous_guards(self) -> None:
         from src.screener.scanner import _score_book_text
@@ -321,6 +363,8 @@ class PipelinePhase1Tests(unittest.TestCase):
         # Frontmatter detector
         self.assertTrue(_is_frontmatter_paragraph("PREFACE", "After his death we compiled this memoir.", 1, True))
         self.assertTrue(_is_frontmatter_paragraph("Preface / Opening", "Frontispiece ... Table of Contents", 1, False))
+        self.assertTrue(_is_frontmatter_paragraph("Preface / Opening", "Written for His Boys", 1, False))
+        self.assertFalse(_is_frontmatter_paragraph("Preface / Opening", "I was born March 15th 1838 in Indiana.", 15, False))
         self.assertFalse(_is_frontmatter_paragraph("CHAPTER I", "In 1850 I decided to leave home.", 1, True))
 
         # Posthumous leakage rule check
@@ -334,6 +378,36 @@ class PipelinePhase1Tests(unittest.TestCase):
         }
         issues = _rule_check_sample_leakage(leaky_sample)
         self.assertTrue(any(i["code"] == "future_leakage" for i in issues))
+
+    def test_cold_start_sample_filter(self) -> None:
+        from src.stages.pipeline_runner import _count_profile_fields, _is_cold_start_sample
+
+        self.assertEqual(_count_profile_fields({}), 0)
+        self.assertEqual(_count_profile_fields({"demographics": {"sex": "male", "age": None}}), 1)
+        self.assertEqual(
+            _count_profile_fields(
+                {
+                    "demographics": {"sex": "male", "occupation": "teacher"},
+                    "behavioral_patterns": {"conditional_rules": [{"condition": "c", "response": "r"}]},
+                }
+            ),
+            3,
+        )
+        # Empty history -> cold start
+        self.assertTrue(_is_cold_start_sample({"input": {"history": [], "profile": {"a": {"x": 1, "y": 2}}}}))
+        # < 2 profile attributes -> cold start
+        self.assertTrue(_is_cold_start_sample({"input": {"history": [{"event_id": "E1"}], "profile": {"demographics": {"sex": "male"}}}}))
+        # >= 1 history and >= 2 profile attributes -> valid
+        self.assertFalse(
+            _is_cold_start_sample(
+                {
+                    "input": {
+                        "history": [{"event_id": "E1"}],
+                        "profile": {"demographics": {"sex": "male"}, "moral_values": {"integrity": "high"}},
+                    }
+                }
+            )
+        )
 
 
 if __name__ == "__main__":
