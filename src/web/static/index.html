@@ -516,7 +516,10 @@ function renderDashboard(el) {
               <td>${cell('stage_3')}</td><td>${cell('stage_4a')}</td><td>${cell('stage_4b')}</td>
               <td>${cell('stage_5')}</td><td>${cell('stage_6')}</td><td>${cell('stage_8_samples')}</td>
               <td>${fill.profile_count ? `${fill.tier1_avg_filled}/${fill.tier1_total_fields} (${Math.round(fill.tier1_avg_rate*100)}%)` : '-'}</td>
-              <td><button class="sm primary" onclick="loadRun('${esc(r.run_id)}')">进入查看</button></td>
+              <td style="white-space:nowrap;">
+                <button class="sm primary" onclick="loadRun('${esc(r.run_id)}')">查看</button>
+                <button class="sm reject" onclick="deleteRun('${esc(r.run_id)}','${esc(r.title).replace(/'/g,"\\'")}')">删除</button>
+              </td>
             </tr>`;
           }).join('')}
         </tbody>
@@ -528,6 +531,17 @@ function renderDashboard(el) {
 async function rerunScreen() {
   setStatus('正在重新扫描 ~/datasets/ ...');
   await api('/api/screen', { method: 'POST' });
+  await refreshAll();
+}
+
+async function deleteRun(runId, title) {
+  if (!confirm(`确定删除实例「${title}」及其 00~08 产物吗？（不会删除原始书库文件）`)) return;
+  await api(`/api/runs/${encodeURIComponent(runId)}/delete`, { method: 'POST' });
+  if (STATE.currentRunId === runId) {
+    STATE.currentRunId = null;
+    STATE.currentRun = null;
+    STATE.view = 'dashboard';
+  }
   await refreshAll();
 }
 

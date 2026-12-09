@@ -12,8 +12,74 @@ from typing import Any, Callable
 from src.llm.client import LLMClient, load_llm_config
 from src.schemas.constants import BEHAVIOR_TAXONOMY, STAGE_FILES
 from src.schemas.validators import validate_run_dir
+from src.stages.stage0_1 import _CHAPTER_LINE_RE, _FRONTMATTER_HEADING_RE, _FRONTMATTER_TEXT_RE
 
 ProgressCallback = Callable[[str, int, str], None]
+
+_POSTHUMOUS_LEAK_RE = re.compile(
+    r"\b(at the time of his death|at the time of her death|after his death|after her death|"
+    r"after burr'?s death|compiled this memoir|co-compiler|editor of the memorial volume|"
+    r"frontispiece|table of contents|her body was opened|autopsy|manuscript at death|"
+    r"the author of this autobiography is|the autobiography which this book contains)\b",
+    re.I,
+)
+
+
+def _is_seg_frontmatter(seg: dict[str, Any], has_real_chapters: bool) -> bool:
+    if seg.get("is_frontmatter") is True:
+        return True
+    chap = str(seg.get("chapter") or "")
+    text = str(seg.get("text") or "")
+    p_idx = int(seg.get("paragraph") or 999)
+    if _FRONTMATTER_HEADING_RE.match(chap):
+        return True
+    if chap == "Preface / Opening":
+        if has_real_chapters and p_idx <= 15:
+            return True
+        if _FRONTMATTER_TEXT_RE.search(text):
+            return True
+        if text.count("...") >= 2 or re.search(r"\bCHAPTER\s+[IVXLCDM\d]+\b.*\b\d{1,3}\s*$", text, re.I):
+            return True
+    elif p_idx <= 3 and _FRONTMATTER_TEXT_RE.search(text):
+        return True
+    return False
+
+
+def _rule_check_sample_leakage(sample: dict[str, Any]) -> list[dict[str, str]]:
+    """Deterministic anti-leakage guard for posthumous/editorial/TOC contamination."""
+    issues: list[dict[str, str]] = []
+    inp = sample.get("input") or {}
+    hist_blob = json.dumps(inp.get("history") or [], ensure_ascii=False)
+    prof_blob = json.dumps(inp.get("profile") or {}, ensure_ascii=False)
+    out_blob = json.dumps(sample.get("output") or {}, ensure_ascii=False)
+
+    m_h = _POSTHUMOUS_LEAK_RE.search(hist_blob)
+    if m_h:
+        issues.append(
+            {
+                "code": "future_leakage",
+                "field": "input.history",
+                "detail": f"Posthumous/editorial frontmatter phrase detected in history: '{m_h.group(0)}'",
+            }
+        )
+    m_p = _POSTHUMOUS_LEAK_RE.search(prof_blob)
+    if m_p:
+        issues.append(
+            {
+                "code": "future_leakage",
+                "field": "input.profile",
+                "detail": f"Posthumous/editorial frontmatter phrase detected in profile: '{m_p.group(0)}'",
+            }
+        )
+    if re.search(r"\b(autopsy|body was opened|compiled this memoir)\b", out_blob, re.I):
+        issues.append(
+            {
+                "code": "wrong_subject",
+                "field": "output.value",
+                "detail": "Output models posthumous event or editorial compilation rather than subject's living decision.",
+            }
+        )
+    return issues
 
 _PUNCT_TRANS = str.maketrans(
     {
@@ -326,8 +392,11 @@ def run_stages_2_to_8(
         else "Write ALL extracted descriptions, actions, motivations, and stage names in pure Chinese (matching the source)."
     )
 
-    segments = _read_jsonl(seg_path)
-    seg_map = {s["segment_id"]: s["text"] for s in segments}
+    all_segments = _read_jsonl(seg_path)
+    seg_map = {s["segment_id"]: s["text"] for s in all_segments}
+    has_real_chapters = any(bool(_CHAPTER_LINE_RE.match(str(s.get("chapter") or ""))) for s in all_segments)
+    body_segments = [s for s in all_segments if not _is_seg_frontmatter(s, has_real_chapters)]
+    segments = body_segments if len(body_segments) >= 5 else all_segments
 
     # ---------------- Stage 2.0: Extract Subject Identity Baseline (birth_year & sex) ----------------
     report("stage_2_0", 8, f"Stage 2.0：提取传主基础身份信息（出生年份、性别，模型：{cfg.extractor_model}）")
@@ -373,9 +442,11 @@ def run_stages_2_to_8(
 
     sys_s23 = (
         "You are a strict behavioral data extractor. Extract ONLY significant events where the MAIN SUBJECT "
-        "personally experienced a major milestone or made a real personal decision/action. "
-        "SKIP book titles, dedications ('Written for His Boys'), tables of contents, scenery descriptions, "
-        "and events primarily about OTHER people (e.g., a child's marriage or relative's death unless the subject made a concrete decision). "
+        "personally experienced a major milestone or made a real personal decision/action while alive. "
+        "SKIP book titles, dedications, prefaces, editor introductions, tables of contents, compiling/publishing the memoir, "
+        "the subject's own death/autopsy, and events primarily about OTHER people. "
+        "Keep decision.action strictly to the choice/action itself (put consequences ONLY in post_decision.outcome). "
+        "Write reported_motivations in consistent third-person phrasing. "
         "If a chunk has no qualifying events, return {\"events\": []}. "
         f"{lang_rule} Return ONLY valid JSON."
     )
@@ -990,13 +1061,18 @@ def run_stages_2_to_8(
     report("stage_6", 82, f"Stage 6：独立质检模型（{cfg.verifier_model}）正在并发核验 0/{len(samples)} 条样本")
     sys_s6 = (
         "You are an independent QA & anti-leakage auditor. Sparse profiles or null fields are EXPECTED and VALID for autobiographies. "
-        "Mark 'reject' ONLY for genuine errors: wrong_subject (action done by someone else), unsupported_fact, unsupported_label, "
-        "future_leakage (post-decision outcomes/reflections inside input), or label_leakage (input directly states the answer). "
-        "Otherwise mark 'pass'. Return ONLY valid JSON: "
+        "Mark 'reject' for genuine errors: wrong_subject (action done by someone else or editor/compiler), unsupported_fact, unsupported_label, "
+        "future_leakage (post-decision outcomes, reflections, preface, or subject's death inside input), or label_leakage (input directly states the answer). "
+        "IMPORTANT: Whenever status is NOT 'pass', you MUST include at least one concrete item in 'issues' explaining why. "
+        "Otherwise mark 'pass' with issues=[]. Return ONLY valid JSON: "
         '{"status": "pass|needs_review|reject", "issues": [{"code": "...", "field": "...", "detail": "..."}]}'
     )
 
     def _verify_one(s: dict[str, Any]) -> dict[str, Any]:
+        # Deterministic pre-check catches posthumous/editorial leakage immediately
+        rule_issues = _rule_check_sample_leakage(s)
+        if rule_issues:
+            return {"sample_id": s["sample_id"], "status": "reject", "issues": rule_issues, "reviewer_id": "rule_anti_leakage"}
         ev = events_by_id[s["target_event_id"]]
         ev_seg_ids = list({x["segment_id"] for x in (ev["pre_decision"]["evidence"] + (ev["decision"] or {}).get("evidence", []))})
         source_ctx = "\n".join(f"[{sid}]: {seg_map.get(sid, '')[:900]}" for sid in ev_seg_ids[:3])
@@ -1014,9 +1090,16 @@ def run_stages_2_to_8(
                     "future_leakage", "label_leakage", "duplicate_event", "invalid_options",
                 ):
                     v_issues.append({"code": qi["code"], "field": str(qi.get("field") or "input"), "detail": str(qi.get("detail") or "")})
+            if st != "pass" and not v_issues:
+                v_issues.append({"code": "unsupported_fact", "field": "input", "detail": "Flagged by verifier without specific code; requires manual check."})
             return {"sample_id": s["sample_id"], "status": st, "issues": v_issues, "reviewer_id": cfg.verifier_model}
-        except Exception:
-            return {"sample_id": s["sample_id"], "status": "needs_review", "issues": [], "reviewer_id": cfg.verifier_model}
+        except Exception as e:
+            return {
+                "sample_id": s["sample_id"],
+                "status": "needs_review",
+                "issues": [{"code": "unsupported_fact", "field": "verifier", "detail": f"Verifier call error: {e}"}],
+                "reviewer_id": cfg.verifier_model,
+            }
 
     qc_by_id: dict[str, dict[str, Any]] = {}
     if samples:

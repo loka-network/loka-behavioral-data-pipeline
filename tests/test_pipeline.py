@@ -296,6 +296,45 @@ class PipelinePhase1Tests(unittest.TestCase):
             self.assertEqual(res["run_count"], 1)
             self.assertEqual(res["count"], 1)
 
+    def test_third_person_memoir_and_frontmatter_and_posthumous_guards(self) -> None:
+        from src.screener.scanner import _score_book_text
+        from src.stages.pipeline_runner import _rule_check_sample_leakage
+        from src.stages.stage0_1 import _is_frontmatter_paragraph
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "hay.txt"
+            p.write_text("CHAPTER I\n\nI remember in 1850 when I decided to act. " * 400, encoding="utf-8")
+            # Daughter-compiled memoir must be excluded despite high first-person ratio
+            res_hay = _score_book_text(
+                "hay", "A Memoir of Sir John Drummond Hay", "Louisa Brooks and Alice Drummond-Hay",
+                "en", "test", p, "PD",
+            )
+            self.assertEqual(res_hay["tier"], "C_exclude")
+
+            # Genuine personal memoirs by the subject himself must NOT be excluded
+            res_sheridan = _score_book_text(
+                "sheridan", "Personal Memoirs of P. H. Sheridan", "Philip H. Sheridan",
+                "en", "test", p, "PD",
+            )
+            self.assertNotEqual(res_sheridan["tier"], "C_exclude")
+
+        # Frontmatter detector
+        self.assertTrue(_is_frontmatter_paragraph("PREFACE", "After his death we compiled this memoir.", 1, True))
+        self.assertTrue(_is_frontmatter_paragraph("Preface / Opening", "Frontispiece ... Table of Contents", 1, False))
+        self.assertFalse(_is_frontmatter_paragraph("CHAPTER I", "In 1850 I decided to leave home.", 1, True))
+
+        # Posthumous leakage rule check
+        leaky_sample = {
+            "sample_id": "S_LEAK",
+            "input": {
+                "profile": {"demographics": {"occupation": "Co-compiler of father's memoir"}},
+                "history": [{"summary": "After his death, the daughters compiled this memoir."}],
+            },
+            "output": {"value": "refuse"},
+        }
+        issues = _rule_check_sample_leakage(leaky_sample)
+        self.assertTrue(any(i["code"] == "future_leakage" for i in issues))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,35 @@ from src.screener.scanner import (
 _CHAPTER_LINE_RE = re.compile(
     r"^\s*((?:CHAPTER|Chapter|BOOK|PART)\s+(?:[IVXLCDM]+|\d+)(?:[.:—\-\s]+[^\n]{0,80})?)\s*$"
 )
+_FRONTMATTER_HEADING_RE = re.compile(
+    r"^\s*(PREFACE|INTRODUCTION|FOREWORD|DEDICATION|CONTENTS|TABLE OF CONTENTS|LIST OF ILLUSTRATIONS|"
+    r"EDITOR'?S?\s+NOTE|INTRODUCTORY\s+NOTE|PUBLISHER'?S?\s+NOTE|PREFATORY\s+NOTE|PROLOGUE)\b",
+    re.I,
+)
+_FRONTMATTER_TEXT_RE = re.compile(
+    r"\b(frontispiece|table of contents|i dedicate this book|written for his boys|"
+    r"editor'?s? note|prefatory note|at the time of his death|after his death|after her death|"
+    r"compiled this memoir|compile this memoir|prepare an autobiography|put together my reminiscences|"
+    r"the autobiography which this book contains|the author of this autobiography|published in the outlook|"
+    r"these three volumes were printed|taken from his own mouth|copyright,\s*\d{4})\b",
+    re.I,
+)
+
+
+def _is_frontmatter_paragraph(chap_title: str, p_text: str, p_idx: int, has_real_chapters: bool) -> bool:
+    if _FRONTMATTER_HEADING_RE.match(chap_title):
+        return True
+    if chap_title == "Preface / Opening":
+        if has_real_chapters and p_idx <= 15:
+            return True
+        if _FRONTMATTER_TEXT_RE.search(p_text):
+            return True
+        # Detect Table of Contents lines (many dots or trailing page numbers)
+        if p_text.count("...") >= 2 or re.search(r"\bCHAPTER\s+[IVXLCDM\d]+\b.*\b\d{1,3}\s*$", p_text, re.I):
+            return True
+    elif p_idx <= 3 and _FRONTMATTER_TEXT_RE.search(p_text):
+        return True
+    return False
 
 
 def _normalize_text(text: str) -> str:
@@ -33,10 +62,11 @@ def _split_book_into_chapters(clean_text: str) -> list[tuple[str, str]]:
 
     for line in lines:
         m = _CHAPTER_LINE_RE.match(line)
-        if m:
+        fm = _FRONTMATTER_HEADING_RE.match(line) if not m else None
+        if m or fm:
             if cur_lines and "".join(cur_lines).strip():
                 chapters.append((cur_title, cur_lines))
-            raw_title = " ".join(m.group(1).split())
+            raw_title = " ".join((m.group(1) if m else line).split())[:80]
             cnt = seen_chapter_titles.get(raw_title, 0) + 1
             seen_chapter_titles[raw_title] = cnt
             cur_title = raw_title if cnt == 1 else f"{raw_title} ({cnt})"
@@ -90,6 +120,7 @@ def ingest_autobiography(item: dict[str, Any], runs_root: Path) -> Path:
 
     segments: list[dict[str, Any]] = []
     seg_idx = 0
+    has_real_chapters = any(bool(_CHAPTER_LINE_RE.match(t)) for t, _ in chapters)
     for chap_title, chap_body in chapters:
         # Split into paragraphs separated by blank lines while tracking exact char offsets
         paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", chap_body) if p.strip()]
@@ -115,6 +146,7 @@ def ingest_autobiography(item: dict[str, Any], runs_root: Path) -> Path:
                     "paragraph": p_idx,
                     "char_start": start,
                     "char_end": end,
+                    "is_frontmatter": _is_frontmatter_paragraph(chap_title, p_text, p_idx, has_real_chapters),
                     "text": p_text,
                 }
             )

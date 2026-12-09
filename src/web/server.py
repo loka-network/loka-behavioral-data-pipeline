@@ -6,6 +6,7 @@ import base64
 import hmac
 import io
 import json
+import shutil
 import threading
 import zipfile
 from http import HTTPStatus
@@ -19,7 +20,7 @@ from src.schemas.constants import STAGE_FILES
 from src.schemas.validators import validate_run_dir
 from src.screener.scanner import DEFAULT_DATASETS_ROOT, write_screening_catalog
 from src.stages.batch_runner import BatchQueueManager
-from src.stages.pipeline_runner import run_stages_2_to_8
+from src.stages.pipeline_runner import _rule_check_sample_leakage, run_stages_2_to_8
 from src.stages.stage0_1 import ingest_item_by_id
 from src.stages.stage8_export import format_samples_for_training
 
@@ -172,6 +173,7 @@ def make_handler(
                 fmt = (qs.get("format") or ["raw"])[0]
                 merged: list[dict[str, Any]] = []
                 run_count = 0
+                filtered_out = 0
                 if runs_root.exists():
                     for d in sorted(runs_root.iterdir()):
                         if not d.is_dir() or d.name.startswith("_") or d.name == "demo_B001_P001":
@@ -179,15 +181,25 @@ def make_handler(
                         p8 = d / STAGE_FILES["stage_8_samples"]
                         if p8.exists():
                             rows = _read_jsonl(p8)
-                            if rows:
+                            clean_rows = [r for r in rows if not _rule_check_sample_leakage(r)]
+                            filtered_out += len(rows) - len(clean_rows)
+                            if clean_rows:
                                 run_count += 1
-                                merged.extend(rows)
+                                merged.extend(clean_rows)
                 try:
                     formatted = format_samples_for_training(merged, fmt=fmt)
                 except ValueError as e:
                     self._send_json({"error": str(e)}, HTTPStatus.BAD_REQUEST)
                     return
-                self._send_json({"format": fmt, "run_count": run_count, "count": len(formatted), "items": formatted})
+                self._send_json(
+                    {
+                        "format": fmt,
+                        "run_count": run_count,
+                        "count": len(formatted),
+                        "filtered_leakage_count": filtered_out,
+                        "items": formatted,
+                    }
+                )
                 return
 
             if path == "/api/config/llm":
@@ -316,6 +328,20 @@ def make_handler(
 
             if path == "/api/batch/stop":
                 self._send_json({"ok": True, "batch": batch_mgr.stop()})
+                return
+
+            if path.startswith("/api/runs/") and path.endswith("/delete"):
+                parts = [p for p in path.split("/") if p]
+                run_id = parts[2]
+                if not run_id or run_id.startswith("_") or "/" in run_id or ".." in run_id:
+                    self._send_json({"error": "invalid run_id"}, HTTPStatus.BAD_REQUEST)
+                    return
+                rdir = runs_root / run_id
+                if not rdir.exists():
+                    self._send_json({"error": "run not found"}, HTTPStatus.NOT_FOUND)
+                    return
+                shutil.rmtree(rdir)
+                self._send_json({"ok": True, "deleted": run_id})
                 return
 
             if path == "/api/config/llm":

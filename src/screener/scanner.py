@@ -29,13 +29,32 @@ _PG_START_RE = re.compile(r"\*\*\*\s*START OF (THE|THIS) PROJECT GUTENBERG EBOOK
 _PG_END_RE = re.compile(r"\*\*\*\s*END OF (THE|THIS) PROJECT GUTENBERG EBOOK.*", re.I | re.S)
 
 _BIO_EXCLUDE_TITLE_RE = re.compile(
-    r"\b(a biography of|life of|the life of|letters of|correspondence|speeches|poems|works of)\b",
+    r"\b(a biography of|biography of|life of|the life of|letters of|correspondence|speeches|poems|works of|"
+    r"a memoir of|memoir of|memoirs of|reminiscences of|life, letters|his love story|designated successor|"
+    r"a memoir\b|memoir and correspondence|adventures and letters)\b",
     re.I,
 )
 _AUTO_INCLUDE_TITLE_RE = re.compile(
-    r"\b(autobiography|my life|personal memoirs|reminiscences|story of my life|about myself|as i remember|diary|confessions)\b",
+    r"\b(autobiography|my life|personal memoirs|my own story|story of my life|about myself|as i remember|"
+    r"my larger education|my literary passions|years of my youth|confessions of|memories of my life|"
+    r"sketches from my life|recollections of my|diary|i'd like to do it again)\b",
     re.I,
 )
+
+
+def _author_matches_title_subject(title: str, author: str) -> bool:
+    """Return True if the author's surname appears in the title (e.g. Personal Memoirs of P. H. Sheridan)."""
+    if not author or author.lower() == "unknown":
+        return False
+    # Ignore multi-author editorial compilations like 'Louisa Brooks and Alice Drummond-Hay'
+    if " and " in author.lower() or ";" in author:
+        return False
+    words = [w.lower() for w in re.findall(r"[A-Za-z]{3,}", author)]
+    if not words:
+        return False
+    surname = words[-1]
+    title_low = title.lower()
+    return bool(re.search(rf"\b{re.escape(surname)}\b", title_low))
 
 _CHANGELOG_HOSTS = {
     "adam stacoviak",
@@ -109,15 +128,21 @@ def _score_book_text(
     if not is_en:
         reasons.append(f"非英文({language})")
 
-    # Title signals
+    # Title signals (guard against third-person biographies / family-compiled memoirs)
     title_bio_exclude = bool(_BIO_EXCLUDE_TITLE_RE.search(title))
     title_auto_include = bool(_AUTO_INCLUDE_TITLE_RE.search(title))
-    if title_auto_include:
+    author_in_title = _author_matches_title_subject(title, author)
+    # e.g. "Memoirs of My Life" or "Personal Memoirs of P. H. Sheridan" by Sheridan -> OK
+    is_third_person_memoir = (
+        title_bio_exclude
+        and not ("my " in title.lower() or "myself" in title.lower() or "autobiography" in title.lower() or author_in_title)
+    )
+    if title_auto_include and not is_third_person_memoir:
         score += 18
         reasons.append("书名明确自传/回忆录")
-    if title_bio_exclude and not title_auto_include:
-        score -= 25
-        reasons.append("疑似第三人称传记或书信集")
+    if is_third_person_memoir:
+        score -= 45
+        reasons.append("排除：疑似他人编撰的传记/回忆录")
 
     # First-person ratio (up to 35 pts)
     if is_en:
@@ -160,7 +185,9 @@ def _score_book_text(
         reasons.append(f"章节清晰({chapter_count}章)")
 
     score = max(0.0, min(100.0, round(score, 1)))
-    if score >= 75 and fp_ratio >= 0.50 and not (title_bio_exclude and not title_auto_include):
+    if is_third_person_memoir:
+        tier = "C_exclude"
+    elif score >= 75 and fp_ratio >= 0.50:
         tier = "A_recommended"
     elif score >= 45 and fp_ratio >= 0.35:
         tier = "B_candidate"
