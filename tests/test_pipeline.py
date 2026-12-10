@@ -360,20 +360,24 @@ class PipelinePhase1Tests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "hay.txt"
-            p.write_text("CHAPTER I\n\nI remember in 1850 when I decided to act. " * 400, encoding="utf-8")
-            # Daughter-compiled memoir must be excluded despite high first-person ratio
+            p.write_text("CHAPTER I\n\nIn 1846 he decided to act firmly during the diplomatic mission. " * 400, encoding="utf-8")
+            # Daughter-compiled memoir is KEPT in third_person_or_compiled mode with true subject extracted
             res_hay = _score_book_text(
                 "hay", "A Memoir of Sir John Drummond Hay", "Louisa Brooks and Alice Drummond-Hay",
                 "en", "test", p, "PD",
             )
-            self.assertEqual(res_hay["tier"], "C_exclude")
+            self.assertNotEqual(res_hay["tier"], "C_exclude")
+            self.assertEqual(res_hay["subject_name"], "Sir John Drummond Hay")
+            self.assertEqual(res_hay["narrative_mode"], "third_person_or_compiled")
+            self.assertEqual(res_hay["compiler_or_author"], "Louisa Brooks and Alice Drummond-Hay")
 
-            # Genuine personal memoirs by the subject himself must NOT be excluded
+            # Genuine personal memoirs by the subject himself stays first_person
             res_sheridan = _score_book_text(
                 "sheridan", "Personal Memoirs of P. H. Sheridan", "Philip H. Sheridan",
                 "en", "test", p, "PD",
             )
             self.assertNotEqual(res_sheridan["tier"], "C_exclude")
+            self.assertEqual(res_sheridan["narrative_mode"], "first_person")
 
         # Frontmatter detector
         self.assertTrue(_is_frontmatter_paragraph("PREFACE", "After his death we compiled this memoir.", 1, True))

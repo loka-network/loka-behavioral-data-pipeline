@@ -18,8 +18,8 @@ _YEAR_AGE_RE = re.compile(
     re.I,
 )
 _DECISION_RE = re.compile(
-    r"\b(I decided|I refused|I chose|I resolved|I determined|I accepted|I declined|"
-    r"I resigned|I left|I agreed|I insisted|I regretted|I realized|because I|my reason)\b",
+    r"\b(?:I|he|she)\s+(?:decided|refused|chose|resolved|determined|accepted|declined|"
+    r"resigned|left|agreed|insisted|regretted|realized)\b|\b(?:because I|my reason|his reason|her reason)\b",
     re.I,
 )
 _CHAPTER_RE = re.compile(
@@ -28,10 +28,19 @@ _CHAPTER_RE = re.compile(
 _PG_START_RE = re.compile(r"\*\*\*\s*START OF (THE|THIS) PROJECT GUTENBERG EBOOK.*?\*\*\*", re.I | re.S)
 _PG_END_RE = re.compile(r"\*\*\*\s*END OF (THE|THIS) PROJECT GUTENBERG EBOOK.*", re.I | re.S)
 
+_NON_BIO_EXCLUDE_RE = re.compile(r"\b(poems|works of|collected works|dictionary|encyclopedia)\b", re.I)
 _BIO_EXCLUDE_TITLE_RE = re.compile(
-    r"\b(a biography of|biography of|life of|the life of|letters of|correspondence|speeches|poems|works of|"
+    r"\b(a biography of|biography of|life of|the life of|letters of|correspondence|"
     r"a memoir of|memoir of|memoirs of|reminiscences of|life, letters|his love story|designated successor|"
-    r"a memoir\b|memoir and correspondence|adventures and letters)\b",
+    r"a memoir\b|memoir and correspondence|adventures and letters|life and speeches of|life and times of|"
+    r"life and letters of|life and romances of)\b",
+    re.I,
+)
+_SUBJECT_FROM_TITLE_RE = re.compile(
+    r"(?:a\s+memoir\s+of|memoirs?\s+of|a\s+biography\s+of|biography\s+of|"
+    r"the\s+life\s+(?:and\s+(?:letters|times|speeches|writings|romances|adventures|correspondence)\s+)?of|"
+    r"life\s+(?:and\s+(?:letters|times|speeches|writings|romances|adventures|correspondence)\s+)?of|"
+    r"reminiscences\s+of|recollections\s+of|letters\s+of)\s+([^:;(\n]+)",
     re.I,
 )
 _AUTO_INCLUDE_TITLE_RE = re.compile(
@@ -55,6 +64,44 @@ def _author_matches_title_subject(title: str, author: str) -> bool:
     surname = words[-1]
     title_low = title.lower()
     return bool(re.search(rf"\b{re.escape(surname)}\b", title_low))
+
+
+def resolve_book_subject_and_mode(
+    title: str,
+    author: str,
+    fp_ratio: float | None = None,
+) -> tuple[str, str, str | None]:
+    """Identify (subject_name, narrative_mode, compiler_or_author) for a book.
+
+    Supports both first-person autobiographies and third-person / family-compiled biographies
+    so we preserve valuable biographical corpora while preventing narrator/subject confusion.
+    """
+    t = (title or "").strip()
+    a = (author or "").strip()
+    t_low = t.lower()
+    is_self_title = (
+        "my " in t_low
+        or "myself" in t_low
+        or "autobiography" in t_low
+        or _author_matches_title_subject(t, a)
+    )
+    has_bio_title = bool(_BIO_EXCLUDE_TITLE_RE.search(t))
+    is_compiled_or_third = (has_bio_title and not is_self_title) or (
+        fp_ratio is not None and fp_ratio < 0.35 and not is_self_title
+    )
+
+    if is_compiled_or_third:
+        m = _SUBJECT_FROM_TITLE_RE.search(t)
+        subj = m.group(1).strip(" ,.-—") if m else ""
+        # Strip trailing editorial phrases like "by his daughter" or "Volume I"
+        subj = re.sub(r"\s*,?\s*\b(vol\.?\s*\d+|volume\s+[ivxlcdm\d]+|by\s+.*|k\.?c\.?b\.?.*)$", "", subj, flags=re.I).strip(" ,.-—")
+        if len(subj) < 3 or subj.lower().startswith("my "):
+            subj = a or t
+        compiler = a if (a and a.lower() != "unknown" and a.lower() != subj.lower()) else None
+        return subj, "third_person_or_compiled", compiler
+
+    subj = a if (a and a.lower() != "unknown") else t
+    return subj, "first_person", None
 
 _CHANGELOG_HOSTS = {
     "adam stacoviak",
@@ -128,33 +175,37 @@ def _score_book_text(
     if not is_en:
         reasons.append(f"非英文({language})")
 
-    # Title signals (guard against third-person biographies / family-compiled memoirs)
-    title_bio_exclude = bool(_BIO_EXCLUDE_TITLE_RE.search(title))
+    # Title & narrative perspective detection (support BOTH first-person and third-person/compiled biographies)
+    is_non_bio = bool(_NON_BIO_EXCLUDE_RE.search(title))
     title_auto_include = bool(_AUTO_INCLUDE_TITLE_RE.search(title))
-    author_in_title = _author_matches_title_subject(title, author)
-    # e.g. "Memoirs of My Life" or "Personal Memoirs of P. H. Sheridan" by Sheridan -> OK
-    is_third_person_memoir = (
-        title_bio_exclude
-        and not ("my " in title.lower() or "myself" in title.lower() or "autobiography" in title.lower() or author_in_title)
-    )
+    subject_name, narrative_mode, compiler_or_author = resolve_book_subject_and_mode(title, author, fp_ratio=fp_ratio)
+    is_third_person_memoir = narrative_mode == "third_person_or_compiled"
+
     if title_auto_include and not is_third_person_memoir:
         score += 18
         reasons.append("书名明确自传/回忆录")
-    if is_third_person_memoir:
+    elif is_third_person_memoir:
+        score += 12
+        reasons.append(f"第三人称/他人整理传记（传主：{subject_name}）")
+    if is_non_bio:
         score -= 45
-        reasons.append("排除：疑似他人编撰的传记/回忆录")
+        reasons.append("排除：非传记类作品集/诗集")
 
-    # First-person ratio (up to 35 pts)
+    # Narrative perspective clarity (up to 35 pts)
     if is_en:
-        if fp_ratio >= 0.55:
-            score += 35
-            reasons.append(f"第一人称占比高({fp_ratio:.0%})")
-        elif fp_ratio >= 0.40:
-            score += 20
-            reasons.append(f"第一人称占比中({fp_ratio:.0%})")
+        if not is_third_person_memoir:
+            if fp_ratio >= 0.55:
+                score += 35
+                reasons.append(f"第一人称占比高({fp_ratio:.0%})")
+            elif fp_ratio >= 0.40:
+                score += 20
+                reasons.append(f"第一人称占比中({fp_ratio:.0%})")
+            else:
+                score += 15
+                reasons.append(f"第三人称叙述为主({1 - fp_ratio:.0%})")
         else:
-            score -= 20
-            reasons.append(f"第一人称偏低({fp_ratio:.0%})")
+            score += 28
+            reasons.append("已启用第三人称传主隔离模式")
 
     # Timeline anchor density (up to 20 pts)
     if year_age_per_10k >= 25:
@@ -185,11 +236,11 @@ def _score_book_text(
         reasons.append(f"章节清晰({chapter_count}章)")
 
     score = max(0.0, min(100.0, round(score, 1)))
-    if is_third_person_memoir:
+    if is_non_bio or words_total < 3_000:
         tier = "C_exclude"
-    elif score >= 75 and fp_ratio >= 0.50:
+    elif score >= 75:
         tier = "A_recommended"
-    elif score >= 45 and fp_ratio >= 0.35:
+    elif score >= 45:
         tier = "B_candidate"
     else:
         tier = "C_exclude"
@@ -200,6 +251,9 @@ def _score_book_text(
         "collection": collection,
         "title": title,
         "author": author,
+        "subject_name": subject_name,
+        "narrative_mode": narrative_mode,
+        "compiler_or_author": compiler_or_author,
         "language": language,
         "license": license_note,
         "file_path": str(file_path),

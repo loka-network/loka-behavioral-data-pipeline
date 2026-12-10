@@ -11,6 +11,7 @@ from src.schemas.constants import SCHEMA_VERSION
 from src.screener.scanner import (
     _CHANGELOG_HOSTS,
     _parse_changelog_turns,
+    resolve_book_subject_and_mode,
     strip_gutenberg_boilerplate,
 )
 
@@ -90,6 +91,15 @@ def ingest_autobiography(item: dict[str, Any], runs_root: Path) -> Path:
     run_dir = runs_root / item_id
     run_dir.mkdir(parents=True, exist_ok=True)
 
+    title_str = str(item.get("title") or "")
+    author_str = str(item.get("author") or "")
+    resolved_subj, resolved_mode, resolved_compiler = resolve_book_subject_and_mode(
+        title_str, author_str, fp_ratio=item.get("first_person_ratio")
+    )
+    display_name = item.get("subject_name") or resolved_subj or author_str or title_str
+    narrative_mode = item.get("narrative_mode") or resolved_mode
+    compiler_or_author = item.get("compiler_or_author") if "compiler_or_author" in item else resolved_compiler
+
     source_obj = {
         "schema_version": SCHEMA_VERSION,
         "book_id": item_id,
@@ -98,11 +108,13 @@ def ingest_autobiography(item: dict[str, Any], runs_root: Path) -> Path:
         "file_path": item.get("file_path"),
         "subject": {
             "person_id": person_id,
-            "display_name": item.get("author") or item.get("title"),
+            "display_name": display_name,
             "birth_year": None,
         },
         "source": {
             "type": "autobiography",
+            "narrative_mode": narrative_mode,
+            "compiler_or_author": compiler_or_author,
             "language": item.get("language", "en"),
             "publication_date": None,
         },

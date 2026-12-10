@@ -12,6 +12,7 @@ from typing import Any, Callable
 from src.llm.client import LLMClient, load_llm_config
 from src.schemas.constants import BEHAVIOR_TAXONOMY, STAGE_FILES
 from src.schemas.validators import validate_run_dir
+from src.screener.scanner import resolve_book_subject_and_mode
 from src.stages.stage0_1 import _CHAPTER_LINE_RE, _FRONTMATTER_HEADING_RE, _FRONTMATTER_TEXT_RE
 
 ProgressCallback = Callable[[str, int, str], None]
@@ -435,13 +436,41 @@ def run_stages_2_to_8(
 
     source = _read_json(src_path)
     person_id = source["subject"]["person_id"]
-    subject_name = source["subject"].get("display_name") or person_id
-    lang = (source.get("source") or {}).get("language") or "en"
+    src_meta = source.get("source") or {}
+    raw_title = str(source.get("title") or "")
+    raw_display = str(source["subject"].get("display_name") or "")
+    narrative_mode = src_meta.get("narrative_mode")
+    compiler_or_author = src_meta.get("compiler_or_author")
+    if not narrative_mode and src_meta.get("type") != "interview":
+        r_subj, r_mode, r_comp = resolve_book_subject_and_mode(raw_title, raw_display)
+        narrative_mode = r_mode
+        compiler_or_author = r_comp
+        if r_mode == "third_person_or_compiled" and r_subj and r_subj != raw_display:
+            raw_display = r_subj
+            source["subject"]["display_name"] = r_subj
+        src_meta["narrative_mode"] = narrative_mode
+        src_meta["compiler_or_author"] = compiler_or_author
+        source["source"] = src_meta
+        _write_json(src_path, source)
+
+    subject_name = raw_display or person_id
+    lang = src_meta.get("language") or "en"
     lang_rule = (
         "Write ALL extracted descriptions, actions, motivations, and stage names in pure English (matching the source)."
         if lang.lower().startswith("en")
         else "Write ALL extracted descriptions, actions, motivations, and stage names in pure Chinese (matching the source)."
     )
+    if narrative_mode == "third_person_or_compiled":
+        comp_note = f" by {compiler_or_author}" if compiler_or_author else " by a biographer or family member"
+        subject_guard_rule = (
+            f" THIRD-PERSON / COMPILED BIOGRAPHY MODE: This book was written or compiled{comp_note} about the MAIN SUBJECT '{subject_name}'. "
+            f"Extract ONLY events, decisions, history, and personality/profile traits of '{subject_name}' "
+            f"(whether described in third person as 'he/she/my father/{subject_name}' OR in first person 'I' inside quoted diaries/letters written by {subject_name}). "
+            f"STRICTLY IGNORE the compiler/biographer's own actions or traits (e.g. compiling/editing the memoir, writing the preface, sibling collaboration). "
+            f"NEVER include {subject_name}'s death or posthumous events in any pre-decision history or profile."
+        )
+    else:
+        subject_guard_rule = ""
 
     all_segments = _read_jsonl(seg_path)
     seg_map = {s["segment_id"]: s["text"] for s in all_segments}
@@ -458,7 +487,7 @@ def run_stages_2_to_8(
     opening_sids = [s["segment_id"] for s in opening_segs]
     try:
         id_res = client.chat_json(
-            f"Extract the main subject's birth_year (4-digit int or null) and sex ('male'/'female'/null) ONLY if explicitly supported. {lang_rule} Return ONLY JSON.",
+            f"Extract the main subject's birth_year (4-digit int or null) and sex ('male'/'female'/null) ONLY if explicitly supported.{subject_guard_rule} {lang_rule} Return ONLY JSON.",
             f"Subject: {subject_name}\nReturn JSON: {{\"birth_year\": int_or_null, \"sex\": \"male|female|null\", \"sex_evidence\": [{{\"segment_id\": \"SEG...\", \"quote\": \"exact substring\"}}]}}\n\nSEGMENTS:\n{_format_chunk(opening_segs)}",
             model=cfg.extractor_model,
             max_tokens=1024,
@@ -499,7 +528,7 @@ def run_stages_2_to_8(
         "Keep decision.action strictly to the choice/action itself (put consequences ONLY in post_decision.outcome). "
         "Write reported_motivations in consistent third-person phrasing. "
         "If a chunk has no qualifying events, return {\"events\": []}. "
-        f"{lang_rule} Return ONLY valid JSON."
+        f"{subject_guard_rule} {lang_rule} Return ONLY valid JSON."
     )
 
     # Parallelize Stage 2-3 chunk extraction (4x faster while preserving deterministic chunk order)
@@ -929,7 +958,7 @@ def run_stages_2_to_8(
         "You are a temporal profile builder. Extract or update factual life-stage attributes about the main subject "
         "STRICTLY from the provided pre-cutoff source segments using ONLY keys from ALLOWED KEYS. "
         "Every quote MUST be copied verbatim from SOURCE SEGMENTS. "
-        f"{lang_rule} Return ONLY valid JSON."
+        f"{subject_guard_rule} {lang_rule} Return ONLY valid JSON."
     )
     sys_s4a_traits = (
         "You are a behavioral psychologist inferring stable personality traits, values, decision/conflict/risk styles, "
@@ -937,10 +966,10 @@ def run_stages_2_to_8(
         "CRITICAL ANTI-HALLUCINATION RULES:\n"
         "1. NEVER infer a stable personality trait from a single isolated mood or one-off reaction.\n"
         "2. Only emit a trait when supported by EITHER (a) recurring evidence across >= 2 prior events/segments OR "
-        "(b) an explicit self-generalization by the subject (e.g. 'I always...', 'it was my habit...', 'my principle was...').\n"
+        "(b) an explicit characterization by the subject or biographer (e.g. 'I always...', 'it was his habit...', 'my father never...', 'his principle was...').\n"
         "3. Use ONLY keys from ALLOWED TRAIT KEYS. Never invent numeric Big Five scores.\n"
         "4. Every quote MUST be copied verbatim from SOURCE SEGMENTS.\n"
-        f"{lang_rule} Return ONLY valid JSON."
+        f"{subject_guard_rule} {lang_rule} Return ONLY valid JSON."
     )
 
     def _apply_profile_attrs(
