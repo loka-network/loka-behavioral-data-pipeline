@@ -118,46 +118,64 @@ _PUNCT_TRANS = str.maketrans(
 # Exact schema whitelist for Stage 4A (excluding standardized numeric Big Five scores)
 ALLOWED_PROFILE_KEYS: dict[str, str] = {
     "demographics.sex": "explicit sex/gender of subject (e.g. 'male', 'female')",
-    "demographics.education": "education level or schools attended up to cutoff",
-    "demographics.occupation": "current occupation or role up to cutoff",
-    "personality.impulsivity": "habitual impulsivity tendency (only if explicitly evidenced)",
-    "personality.self_control": "habitual self-control or discipline pattern",
+    "demographics.location": "current residence, region, or birthplace context up to cutoff",
+    "demographics.background": "family origin, social class, upbringing, or religious/cultural roots",
+    "demographics.education": "education level, schools, teachers, or self-study up to cutoff",
+    "demographics.occupation": "current occupation, vocation, or primary role up to cutoff",
+    "personality.temperament": "recurring baseline temperament (e.g. calm, earnest, reserved, energetic)",
+    "personality.sociability": "recurring social orientation (e.g. reserved, warm, seeks fellowship, solitary)",
+    "personality.conscientiousness_style": "recurring habits of diligence, persistence, duty, or discipline",
+    "personality.openness_style": "recurring intellectual curiosity, love of reading/learning, or openness to new places",
+    "personality.impulsivity": "habitual impulsivity tendency (only if evidenced across patterns or self-generalization)",
+    "personality.self_control": "habitual self-control, restraint, or discipline pattern",
     "moral_values.integrity": "honesty, ethical principles, refusal to compromise morals",
     "moral_values.fairness": "standards of fairness or justice",
     "moral_values.loyalty": "loyalty to people, causes, or commitments",
     "moral_values.responsibility": "sense of duty and taking responsibility",
     "moral_values.rule_orientation": "adherence to rules, laws, or religious/moral codes",
     "personal_values.freedom": "value placed on independence or autonomy",
-    "personal_values.achievement": "drive for accomplishment or mastery",
+    "personal_values.achievement": "drive for accomplishment, mastery, or self-improvement",
     "personal_values.security": "value placed on safety or stability",
     "personal_values.family": "importance of family in decisions",
     "personal_values.wealth": "attitude toward money or wealth",
-    "personal_values.status": "attitude toward prestige or public standing",
-    "cognitive_style.analytical": "habitual analytical reasoning",
-    "cognitive_style.independent_judgment": "forming independent views despite others",
+    "personal_values.status": "attitude toward prestige, honor, or public standing",
+    "cognitive_style.analytical": "habitual analytical, systematic, or logical reasoning",
+    "cognitive_style.intuitive": "reliance on intuition, instinct, or gut conviction",
+    "cognitive_style.independent_judgment": "forming independent views despite authority or convention",
+    "cognitive_style.cognitive_flexibility": "willingness to revise beliefs or adapt plans when circumstances change",
     "risk_preferences.financial": "financial risk tolerance or aversion",
     "risk_preferences.career": "career risk tolerance or willingness to relocate/switch jobs",
     "risk_preferences.social": "willingness to take social/reputational risks",
-    "social_preferences.trust": "tendency to trust others",
-    "social_preferences.cooperation": "preference for collaboration",
-    "decision_style.decision_speed": "typical pace of making decisions",
-    "conflict_style.cooperation": "handling disagreements cooperatively",
-    "conflict_style.competition": "standing firm in conflict",
-    "emotional_patterns.stress_sensitivity": "typical reaction to pressure",
-    "emotional_patterns.emotion_regulation": "how subject regulates emotions",
+    "risk_preferences.physical": "attitude toward physical danger or hardship",
+    "social_preferences.trust": "tendency to trust or be cautious with others",
+    "social_preferences.cooperation": "preference for collaboration or mutual aid",
+    "social_preferences.competition": "attitude toward rivalry or standing out against peers",
+    "decision_style.decision_speed": "typical pace of making decisions (deliberate vs decisive/quick)",
+    "decision_style.information_need": "need for study, advice, or verification before deciding",
+    "decision_style.loss_aversion": "sensitivity to losses, setbacks, or giving up security",
+    "decision_style.time_preference": "long-term patience vs immediate gratification",
+    "conflict_style.avoidance": "tendency to step back or avoid confrontation",
+    "conflict_style.compromise": "tendency to seek middle ground in disputes",
+    "conflict_style.cooperation": "handling disagreements collaboratively",
+    "conflict_style.competition": "standing firm or asserting own position in conflict",
+    "conflict_style.submission": "deferring to authority, elders, or social hierarchy",
+    "emotional_patterns.stress_sensitivity": "typical reaction to pressure or uncertainty",
+    "emotional_patterns.emotion_regulation": "how subject regulates strong emotions",
     "emotional_patterns.coping_with_setbacks": "how subject copes with loss, war, or failure (resilience)",
-    "motivations.intrinsic": "persistent internal calling or interest",
-    "motivations.extrinsic": "external incentives that motivate subject",
+    "motivations.intrinsic": "persistent internal calling, curiosity, or moral/spiritual drive",
+    "motivations.extrinsic": "external incentives (income, recognition, duty to family) that motivate subject",
+    "motivations.achievement": "ambition or desire for distinction and competence",
     "life_goals.career": "stated career or vocational goal at this life stage",
     "life_goals.family": "stated family goal at this life stage",
     "life_goals.financial": "stated financial goal at this life stage",
-    "socioeconomic_state.income": "stated salary or income up to cutoff",
-    "socioeconomic_state.assets": "property, farm, or assets owned up to cutoff",
-    "socioeconomic_state.financial_pressure": "ongoing financial burden up to cutoff",
-    "social_relationships.family": "family structure and relationships up to cutoff",
+    "socioeconomic_state.income": "stated salary, allowance, or income up to cutoff",
+    "socioeconomic_state.assets": "property, farm, inheritance, or assets owned up to cutoff",
+    "socioeconomic_state.debt": "debts or financial obligations up to cutoff",
+    "socioeconomic_state.financial_pressure": "ongoing financial burden or scarcity up to cutoff",
+    "social_relationships.family": "family structure, parents/siblings dynamics, and obligations up to cutoff",
     "social_relationships.intimate": "marital or romantic relationship status up to cutoff",
-    "social_relationships.workplace": "workplace, community, or peer support relationships",
-    "behavioral_patterns.conditional_rules": "list of {condition, response} habitual rules explicitly stated",
+    "social_relationships.workplace": "mentors, patrons, colleagues, or community support relationships",
+    "behavioral_patterns.conditional_rules": "list of {condition, response} habitual rules describing how subject typically responds in recurring situations",
 }
 
 
@@ -183,7 +201,14 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
 
 def _empty_dimensions() -> dict[str, Any]:
     return {
-        "demographics": {"age": None, "sex": None, "education": None, "occupation": None},
+        "demographics": {
+            "age": None,
+            "sex": None,
+            "location": None,
+            "background": None,
+            "education": None,
+            "occupation": None,
+        },
         "personality": {
             "big_five": {
                 "openness": None,
@@ -192,6 +217,10 @@ def _empty_dimensions() -> dict[str, Any]:
                 "agreeableness": None,
                 "neuroticism": None,
             },
+            "temperament": None,
+            "sociability": None,
+            "conscientiousness_style": None,
+            "openness_style": None,
             "impulsivity": None,
             "self_control": None,
         },
@@ -483,7 +512,9 @@ def run_stages_2_to_8(
             "- Prioritize REAL DECISION events where the subject faced a choice/dilemma/request and took an explicit action.\n"
             "- Include major personal milestones (schooling, career start, marriage, relocation) as 'experience' for rolling history.\n"
             "- Every 'quote' MUST be copied verbatim from the matching segment_id.\n"
-            "- Strictly separate pre_decision (before acting), decision (actual action & explicit motivation), and post_decision (outcome/reflection).\n\n"
+            "- Strictly separate pre_decision (before acting), decision (actual action & explicit motivation), and post_decision (outcome/reflection).\n"
+            "- RICH CONTEXT REQUIREMENT: Write pre_decision.situation as 2-4 concrete, neutral sentences describing who is involved, the setting, what triggered the dilemma, and what is at stake (NEVER mention the subject's choice or outcome). Actively fill context, constraints, and internal_state with concise grounded values whenever supported by the text (only use null when the text truly gives no information).\n"
+            "- SCENARIO-SPECIFIC QUESTIONS: For decision events, write natural, prospective questions anchored to this specific dilemma (e.g., 'Facing his father's threat to cut off his allowance unless he moves to Lausanne, how would Edward Gibbon respond?' — NEVER generic boilerplate like 'What action did the subject take?').\n\n"
             "Return JSON:\n"
             '{"events": [{\n'
             '  "event_time": {"start": "YYYY-MM-DD or YYYY-01-01 or null", "end": "YYYY-MM-DD or null", "precision": "day|month|year|range|unknown"},\n'
@@ -494,12 +525,17 @@ def run_stages_2_to_8(
             '  "domain": "workplace|family|education|finance|community",\n'
             '  "behavior_categories": ["..."],\n'
             '  "pre_decision": {\n'
-            '    "situation": "neutral pre-decision description",\n'
-            '    "context": {"counterparty_role": null, "power_asymmetry": null, "social_pressure": null},\n'
-            '    "constraints": {"delivery_deadline": null, "career_risk": null, "safety_risk": null, "ethical_violation": null},\n'
-            '    "internal_state": {"emotion": null, "financial_pressure": null, "perceived_risk": null},\n'
+            '    "situation": "2-4 rich neutral pre-decision sentences (setting, trigger, stakeholders, stakes; zero spoilers)",\n'
+            '    "context": {"setting": "place/circumstance or null", "counterparty_role": "e.g. father/tutor/employer/official or null", "power_asymmetry": "e.g. high (father controls allowance) or null", "social_pressure": "e.g. family expectation / religious disapproval or null"},\n'
+            '    "constraints": {"delivery_deadline": "time pressure or null", "career_risk": "career/vocational stake or null", "financial_risk": "money/livelihood stake or null", "safety_risk": "physical/health risk or null", "ethical_violation": "moral/religious/legal tension or null"},\n'
+            '    "internal_state": {"emotion": "pre-decision feeling if stated or null", "financial_pressure": "money strain if stated or null", "perceived_risk": "what subject fears losing or null"},\n'
             '    "alternatives": [{"option_id": "opt_a", "text": "..."}],\n'
             '    "perception": null,\n'
+            '    "questions": {\n'
+            '      "action": "specific prospective question asking how the subject will respond to this dilemma",\n'
+            '      "preference": "specific prospective question asking which option the subject will choose (or null if <2 options)",\n'
+            '      "motivation": "specific question asking what core reason drives the subject in this situation"\n'
+            '    },\n'
             '    "evidence": [{"segment_id": "SEG...", "quote": "exact substring"}]\n'
             '  },\n'
             '  "decision": {\n'
@@ -632,6 +668,13 @@ def run_stages_2_to_8(
                     "evidence": post_ev,
                 }
 
+            raw_q = pre.get("questions") if isinstance(pre.get("questions"), dict) else {}
+            clean_questions = {
+                k: str(raw_q[k]).strip()
+                for k in ("action", "preference", "motivation")
+                if raw_q.get(k) and str(raw_q[k]).strip()
+            }
+
             all_events.append(
                 {
                     "person_id": person_id,
@@ -649,6 +692,7 @@ def run_stages_2_to_8(
                         "internal_state": pre.get("internal_state") if isinstance(pre.get("internal_state"), dict) else {},
                         "alternatives": alts,
                         "perception": pre.get("perception"),
+                        "questions": clean_questions,
                         "evidence": pre_ev,
                     },
                     "decision": dec_clean,
@@ -798,6 +842,8 @@ def run_stages_2_to_8(
 
     # Pass 1: Factual life-stage & background keys (explicit_statement)
     fact_keys_list = [
+        "demographics.location",
+        "demographics.background",
         "demographics.education",
         "demographics.occupation",
         "social_relationships.family",
@@ -805,25 +851,47 @@ def run_stages_2_to_8(
         "social_relationships.workplace",
         "socioeconomic_state.assets",
         "socioeconomic_state.income",
+        "socioeconomic_state.debt",
         "socioeconomic_state.financial_pressure",
         "life_goals.career",
         "life_goals.family",
         "life_goals.financial",
     ]
-    fact_whitelist = "\n".join(f"- {k}: {ALLOWED_PROFILE_KEYS[k]}" for k in fact_keys_list)
+    fact_whitelist = (
+        "demographics: location, background, education, occupation\n"
+        "social_relationships: family, intimate, workplace\n"
+        "socioeconomic_state: assets, income, debt, financial_pressure\n"
+        "life_goals: career, family, financial"
+    )
 
-    # Pass 2: Behavioral disposition & personality reasoning keys (behavior_inferred / explicit_statement)
+    # Pass 2: Behavioral disposition & personality reasoning keys (compact grouped list)
     trait_keys_list = [
+        "personality.temperament",
+        "personality.sociability",
+        "personality.conscientiousness_style",
+        "personality.openness_style",
         "personality.impulsivity",
         "personality.self_control",
         "cognitive_style.analytical",
+        "cognitive_style.intuitive",
         "cognitive_style.independent_judgment",
+        "cognitive_style.cognitive_flexibility",
         "decision_style.decision_speed",
+        "decision_style.information_need",
+        "decision_style.loss_aversion",
+        "decision_style.time_preference",
+        "conflict_style.avoidance",
+        "conflict_style.compromise",
         "conflict_style.cooperation",
         "conflict_style.competition",
+        "conflict_style.submission",
+        "social_preferences.trust",
+        "social_preferences.cooperation",
+        "social_preferences.competition",
         "risk_preferences.career",
         "risk_preferences.financial",
         "risk_preferences.social",
+        "risk_preferences.physical",
         "moral_values.integrity",
         "moral_values.fairness",
         "moral_values.loyalty",
@@ -833,13 +901,29 @@ def run_stages_2_to_8(
         "personal_values.achievement",
         "personal_values.security",
         "personal_values.family",
+        "personal_values.wealth",
+        "personal_values.status",
         "emotional_patterns.stress_sensitivity",
         "emotional_patterns.emotion_regulation",
         "emotional_patterns.coping_with_setbacks",
         "motivations.intrinsic",
+        "motivations.extrinsic",
+        "motivations.achievement",
         "behavioral_patterns.conditional_rules",
     ]
-    trait_whitelist = "\n".join(f"- {k}: {ALLOWED_PROFILE_KEYS[k]}" for k in trait_keys_list)
+    trait_whitelist = (
+        "personality: temperament, sociability, conscientiousness_style, openness_style, impulsivity, self_control\n"
+        "cognitive_style: analytical, intuitive, independent_judgment, cognitive_flexibility\n"
+        "decision_style: decision_speed, information_need, loss_aversion, time_preference\n"
+        "conflict_style: avoidance, compromise, cooperation, competition, submission\n"
+        "social_preferences: trust, cooperation, competition\n"
+        "risk_preferences: career, financial, social, physical\n"
+        "moral_values: integrity, fairness, loyalty, responsibility, rule_orientation\n"
+        "personal_values: freedom, achievement, security, family, wealth, status\n"
+        "emotional_patterns: stress_sensitivity, emotion_regulation, coping_with_setbacks\n"
+        "motivations: intrinsic, extrinsic, achievement\n"
+        "behavioral_patterns: conditional_rules (value MUST be [{\"condition\": \"...\", \"response\": \"...\"}])"
+    )
 
     sys_s4a_facts = (
         "You are a temporal profile builder. Extract or update factual life-stage attributes about the main subject "
@@ -975,10 +1059,10 @@ def run_stages_2_to_8(
             # Pass 1: Factual life-stage attributes
             p_facts = (
                 f"Subject: {subject_name}. Cutoff: BEFORE {target_ev['event_id']}.\n"
-                f"ALLOWED KEYS:\n{fact_whitelist}\n\n"
-                "Extract up to 8 factual attributes from SOURCE SEGMENTS below (each quote must be a verbatim substring of its segment_id).\n"
+                f"ALLOWED KEYS (use dot notation category.field):\n{fact_whitelist}\n\n"
+                "Extract up to 12 detailed factual attributes from SOURCE SEGMENTS below (each quote must be a verbatim substring of its segment_id).\n"
                 'Return JSON: {"attributes": [{"layer": "identity_attributes|life_stage_attributes|situational_states", '
-                '"key": "EXACT_KEY", "value": "concise string", "evidence_type": "explicit_statement", "confidence": "high|medium|low", '
+                '"key": "category.field", "value": "concise specific string", "evidence_type": "explicit_statement", "confidence": "high|medium|low", '
                 '"evidence": [{"segment_id": "SEG...", "quote": "verbatim substring"}]}]}\n\n'
                 f"SOURCE SEGMENTS:\n{json.dumps(source_segs_for_prompt, ensure_ascii=False)}"
             )
@@ -1010,20 +1094,20 @@ def run_stages_2_to_8(
                 ]
                 p_traits = (
                     f"Subject: {subject_name}. Cutoff: BEFORE {target_ev['event_id']}.\n"
-                    f"ALLOWED TRAIT KEYS:\n{trait_whitelist}\n\n"
-                    "Infer up to 8 well-grounded personality dispositions, values, decision/conflict/risk styles, "
-                    "and behavioral_patterns.conditional_rules (as [{\"condition\": \"...\", \"response\": \"...\"}]) "
-                    "that help predict how this person acts in new dilemmas.\n"
+                    f"ALLOWED TRAIT KEYS (use dot notation category.field):\n{trait_whitelist}\n\n"
+                    "Infer up to 12 detailed, well-grounded personality dispositions, cognitive/decision/conflict/risk/social styles, "
+                    "values, emotional patterns, motivations, and behavioral_patterns.conditional_rules "
+                    '(as [{"condition": "...", "response": "..."}]) that help predict how this person acts in new dilemmas.\n'
                     "Remember: Do NOT infer traits from one-off moods; cite verbatim quotes from SOURCE SEGMENTS.\n"
                     'Return JSON: {"attributes": [{"layer": "long_term_dispositions", '
-                    '"key": "EXACT_KEY", "value": "concise string or [{condition,response}]", '
+                    '"key": "category.field", "value": "concise specific string or [{condition,response}]", '
                     '"evidence_type": "behavior_inferred|explicit_statement", "confidence": "high|medium|low", '
                     '"evidence": [{"segment_id": "SEG...", "quote": "verbatim substring"}]}]}\n\n'
                     f"PRIOR DECISIONS & EXPERIENCES (context only):\n{json.dumps(prior_actions_brief, ensure_ascii=False)}\n\n"
                     f"SOURCE SEGMENTS (copy quotes ONLY from here):\n{json.dumps(source_segs_for_prompt, ensure_ascii=False)}"
                 )
                 try:
-                    tres = client.chat_json(sys_s4a_traits, p_traits, model=cfg.verifier_model, max_tokens=8192)
+                    tres = client.chat_json(sys_s4a_traits, p_traits, model=cfg.verifier_model, max_tokens=16384)
                     _apply_profile_attrs(
                         tres.get("attributes") if isinstance(tres, dict) else [],
                         "behavior_inferred",
@@ -1129,15 +1213,15 @@ def run_stages_2_to_8(
 
     q_map = (
         {
-            "action": "What action did the subject actually take in this situation?",
-            "motivation": "What motivation did the subject explicitly report for this choice?",
-            "preference": "Which of the available options did the subject choose?",
+            "action": f"Given {subject_name}'s background and this situation, how would {subject_name} respond?",
+            "motivation": f"What core reason or principle drives {subject_name}'s decision in this situation?",
+            "preference": f"Given {subject_name}'s background and constraints, which option would {subject_name} choose?",
         }
         if lang.lower().startswith("en")
         else {
-            "action": "在该情境下，传主实际采取了什么行动？",
-            "motivation": "传主明确说明自己为什么作出这一选择？",
-            "preference": "在当时已知的备选项中，传主最终选择了哪一项？",
+            "action": f"结合{subject_name}的个人画像与当前情境，{subject_name}会如何应对？",
+            "motivation": f"在该情境下，驱动{subject_name}作出选择的核心动机是什么？",
+            "preference": f"结合{subject_name}的个人画像与当前约束，{subject_name}会选择哪一项？",
         }
     )
 
@@ -1148,15 +1232,18 @@ def run_stages_2_to_8(
         pre = ev["pre_decision"]
         scen = {
             "description": pre["situation"],
-            "context": pre["context"],
-            "constraints": pre["constraints"],
-            "internal_state": deepcopy(pre["internal_state"]),
+            "context": {k: v for k, v in (pre.get("context") or {}).items() if v not in (None, "", [], {})},
+            "constraints": {k: v for k, v in (pre.get("constraints") or {}).items() if v not in (None, "", [], {})},
+            "internal_state": {k: v for k, v in deepcopy(pre.get("internal_state") or {}).items() if v not in (None, "", [], {})},
             "alternatives": pre["alternatives"],
         }
         if lbl["task"] != "motivation" and pre.get("perception"):
             scen["perception"] = pre["perception"]
         if lbl["task"] == "motivation" and isinstance(scen.get("internal_state"), dict):
-            scen["internal_state"]["perceived_risk"] = None
+            scen["internal_state"].pop("perceived_risk", None)
+
+        ev_questions = pre.get("questions") if isinstance(pre.get("questions"), dict) else {}
+        question_text = ev_questions.get(lbl["task"]) or q_map[lbl["task"]]
 
         samples.append(
             {
@@ -1172,7 +1259,7 @@ def run_stages_2_to_8(
                     "profile": _compact_profile(prof),
                     "history": [{"summary": event_summaries[hid]} for hid in prof["history_event_ids"] if hid in event_summaries],
                     "scenario": scen,
-                    "question": q_map[lbl["task"]],
+                    "question": question_text,
                     "options": pre["alternatives"] if lbl["task"] == "preference" else [],
                 },
                 "output": {"value": lbl["value"]},

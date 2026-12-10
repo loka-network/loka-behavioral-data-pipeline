@@ -194,16 +194,27 @@ class LLMClient:
         model: str | None = None,
         max_tokens: int = 8192,
     ) -> Any:
-        res = self.chat_text(
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            model=model,
-            max_tokens=max_tokens,
-            json_mode=True,
-        )
-        return _extract_json_block(res["content"])
+        last_err: Exception | None = None
+        for attempt in range(2):
+            sys_p = (
+                system_prompt
+                if attempt == 0
+                else system_prompt + " IMPORTANT: Escape all double quotes inside JSON string values as \\\" and return valid JSON."
+            )
+            res = self.chat_text(
+                messages=[
+                    {"role": "system", "content": sys_p},
+                    {"role": "user", "content": user_prompt},
+                ],
+                model=model,
+                max_tokens=max_tokens,
+                json_mode=True,
+            )
+            try:
+                return _extract_json_block(res["content"])
+            except Exception as e:
+                last_err = e
+        raise last_err if last_err else RuntimeError("chat_json failed")
 
     def test_connection(self) -> dict[str, Any]:
         ext = self.chat_text(

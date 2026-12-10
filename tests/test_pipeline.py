@@ -109,20 +109,35 @@ class PipelinePhase1Tests(unittest.TestCase):
                 "task": "action",
                 "input": {
                     "temporal_context": {"age": 28, "life_stage": "early"},
-                    "profile": {"demographics": {"occupation": "inspector"}},
+                    "profile": {"demographics": {"occupation": "inspector", "location": None}},
                     "history": [{"summary": "Started work at 25."}],
-                    "scenario": {"description": "Boss asked to alter report."},
-                    "question": "What did they do?",
+                    "scenario": {
+                        "description": "Boss asked to alter report.",
+                        "context": {"counterparty_role": "supervisor", "social_pressure": None},
+                        "constraints": {"ethical_violation": "falsifying inspection ledger", "safety_risk": None},
+                    },
+                    "question": "Facing pressure from his supervisor to alter the report, how would he respond?",
                     "options": [],
                 },
                 "output": {"value": "Refused"},
-                "metadata": {"group_id": "G1"},
+                "metadata": {"group_id": "G1", "profile_id": "P1"},
             }
         ]
+        raw = format_samples_for_training(samples, fmt="raw")
+        self.assertNotIn("metadata", raw[0])
+        self.assertNotIn("sample_id", raw[0])
+        self.assertNotIn("options", raw[0])
+        self.assertEqual(raw[0]["profile"], {"demographics": {"occupation": "inspector"}})
+        self.assertEqual(raw[0]["context"]["counterparty_role"], "supervisor")
+        self.assertNotIn("social_pressure", raw[0]["context"])
+        self.assertEqual(raw[0]["output"], "Refused")
+
         msgs = format_samples_for_training(samples, fmt="messages")
         self.assertEqual(len(msgs[0]["messages"]), 3)
+        self.assertNotIn("metadata", msgs[0])
         pp = format_samples_for_training(samples, fmt="paper_prompt")
         self.assertIn("TASK: action", pp[0]["prompt"])
+        self.assertNotIn("metadata", pp[0])
 
     def test_workbench_basic_auth_and_health(self) -> None:
         import base64
