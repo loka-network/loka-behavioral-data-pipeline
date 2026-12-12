@@ -543,7 +543,11 @@ def run_stages_2_to_8(
             "- Every 'quote' MUST be copied verbatim from the matching segment_id.\n"
             "- Strictly separate pre_decision (before acting), decision (actual action & explicit motivation), and post_decision (outcome/reflection).\n"
             "- RICH CONTEXT REQUIREMENT: Write pre_decision.situation as 2-4 concrete, neutral sentences describing who is involved, the setting, what triggered the dilemma, and what is at stake (NEVER mention the subject's choice or outcome). Actively fill context, constraints, and internal_state with concise grounded values whenever supported by the text (only use null when the text truly gives no information).\n"
-            "- SCENARIO-SPECIFIC QUESTIONS: For decision events, write natural, prospective questions anchored to this specific dilemma (e.g., 'Facing his father's threat to cut off his allowance unless he moves to Lausanne, how would Edward Gibbon respond?' — NEVER generic boilerplate like 'What action did the subject take?').\n\n"
+            "- DIVERSE QUESTIONS & FORMATS: For decision events, create rich, varied training formats strictly grounded in the text (NEVER invent facts or leak outcomes):\n"
+            "  * Provide 3-4 plausible pre-decision alternatives (opt_a..opt_d) whenever the subject faced a real choice.\n"
+            "  * Vary action question phrasing naturally across 2nd-person roleplay ('You are ... at age X. Facing ..., what do you do?'), 3rd-person prediction, and direct decision framing.\n"
+            "  * When a counterparty/social interaction exists, write a realistic 1-turn spoken prompt in questions.dialogue (from the counterparty addressing the subject) AND a concise, grounded 1st-person reply in decision.dialogue_response strictly faithful to decision.action and reported_motivations.\n"
+            "  * When competing values/constraints exist (e.g. career vs family, safety vs duty), write questions.tradeoff asking which priority the subject chooses and why, AND a concise grounded decision.tradeoff_answer.\n\n"
             "Return JSON:\n"
             '{"events": [{\n'
             '  "event_time": {"start": "YYYY-MM-DD or YYYY-01-01 or null", "end": "YYYY-MM-DD or null", "precision": "day|month|year|range|unknown"},\n'
@@ -558,12 +562,14 @@ def run_stages_2_to_8(
             '    "context": {"setting": "place/circumstance or null", "counterparty_role": "e.g. father/tutor/employer/official or null", "power_asymmetry": "e.g. high (father controls allowance) or null", "social_pressure": "e.g. family expectation / religious disapproval or null"},\n'
             '    "constraints": {"delivery_deadline": "time pressure or null", "career_risk": "career/vocational stake or null", "financial_risk": "money/livelihood stake or null", "safety_risk": "physical/health risk or null", "ethical_violation": "moral/religious/legal tension or null"},\n'
             '    "internal_state": {"emotion": "pre-decision feeling if stated or null", "financial_pressure": "money strain if stated or null", "perceived_risk": "what subject fears losing or null"},\n'
-            '    "alternatives": [{"option_id": "opt_a", "text": "..."}],\n'
+            '    "alternatives": [{"option_id": "opt_a", "text": "..."}, {"option_id": "opt_b", "text": "..."}, {"option_id": "opt_c", "text": "..."}],\n'
             '    "perception": null,\n'
             '    "questions": {\n'
-            '      "action": "specific prospective question asking how the subject will respond to this dilemma",\n'
-            '      "preference": "specific prospective question asking which option the subject will choose (or null if <2 options)",\n'
-            '      "motivation": "specific question asking what core reason drives the subject in this situation"\n'
+            '      "action": "varied 2nd-person or 3rd-person prospective question for this specific dilemma",\n'
+            '      "preference": "varied multiple-choice question (or null if <2 options)",\n'
+            '      "dialogue": "realistic 1-turn spoken prompt from counterparty to subject asking how they respond (or null if no counterparty)",\n'
+            '      "tradeoff": "question asking how subject weighs competing values/constraints here (or null if no clear tradeoff)",\n'
+            '      "motivation": "specific question asking what core reason or concern drives the subject here"\n'
             '    },\n'
             '    "evidence": [{"segment_id": "SEG...", "quote": "exact substring"}]\n'
             '  },\n'
@@ -571,6 +577,8 @@ def run_stages_2_to_8(
             '    "action": "explicit action taken by subject",\n'
             '    "chosen_option_id": null,\n'
             '    "reported_motivations": ["only if explicitly stated by subject"],\n'
+            '    "dialogue_response": "concise 1st-person spoken reply strictly faithful to action & motivations (or null)",\n'
+            '    "tradeoff_answer": "concise grounded statement of chosen priority & rationale (or null)",\n'
             '    "evidence": [{"segment_id": "SEG...", "quote": "exact substring"}]\n'
             '  } or null,\n'
             '  "post_decision": {\n'
@@ -677,10 +685,14 @@ def run_stages_2_to_8(
             dec_clean = None
             if ev_type == "decision":
                 mots = [str(m).strip() for m in (dec.get("reported_motivations") or []) if str(m).strip()]
+                dlg_resp = str(dec.get("dialogue_response") or "").strip() or None
+                trd_ans = str(dec.get("tradeoff_answer") or "").strip() or None
                 dec_clean = {
                     "action": str(dec["action"]).strip(),
                     "chosen_option_id": chosen_id,
                     "reported_motivations": mots,
+                    "dialogue_response": dlg_resp,
+                    "tradeoff_answer": trd_ans,
                     "action_evidence_type": "explicit",
                     "motivation_evidence_type": "self_reported" if mots else None,
                     "evidence": dec_ev,
@@ -700,7 +712,7 @@ def run_stages_2_to_8(
             raw_q = pre.get("questions") if isinstance(pre.get("questions"), dict) else {}
             clean_questions = {
                 k: str(raw_q[k]).strip()
-                for k in ("action", "preference", "motivation")
+                for k in ("action", "preference", "motivation", "dialogue", "tradeoff")
                 if raw_q.get(k) and str(raw_q[k]).strip()
             }
 
@@ -1221,6 +1233,31 @@ def run_stages_2_to_8(
                     "evidence": ev["pre_decision"]["evidence"][:1] + dec["evidence"][:1],
                 }
             )
+        ev_qs = ev["pre_decision"].get("questions") or {}
+        if ev_qs.get("dialogue") and dec.get("dialogue_response"):
+            labels.append(
+                {
+                    "person_id": person_id,
+                    "label_id": f"L_{eid}_D",
+                    "event_id": eid,
+                    "task": "dialogue",
+                    "value": dec["dialogue_response"],
+                    "source": "explicit_self_report",
+                    "evidence": dec["evidence"],
+                }
+            )
+        if ev_qs.get("tradeoff") and dec.get("tradeoff_answer"):
+            labels.append(
+                {
+                    "person_id": person_id,
+                    "label_id": f"L_{eid}_T",
+                    "event_id": eid,
+                    "task": "tradeoff",
+                    "value": dec["tradeoff_answer"],
+                    "source": "explicit_self_report",
+                    "evidence": dec["evidence"],
+                }
+            )
     _write_jsonl(run_dir / STAGE_FILES["stage_4b"], labels)
 
     stage_names = {s["stage_id"]: s["name"] for s in life_stages}
@@ -1245,12 +1282,16 @@ def run_stages_2_to_8(
             "action": f"Given {subject_name}'s background and this situation, how would {subject_name} respond?",
             "motivation": f"What core reason or principle drives {subject_name}'s decision in this situation?",
             "preference": f"Given {subject_name}'s background and constraints, which option would {subject_name} choose?",
+            "dialogue": f"You are {subject_name}. Responding directly in conversation to the other party here, what do you say?",
+            "tradeoff": f"Caught between competing priorities in this situation, which side does {subject_name} favor and why?",
         }
         if lang.lower().startswith("en")
         else {
             "action": f"结合{subject_name}的个人画像与当前情境，{subject_name}会如何应对？",
             "motivation": f"在该情境下，驱动{subject_name}作出选择的核心动机是什么？",
             "preference": f"结合{subject_name}的个人画像与当前约束，{subject_name}会选择哪一项？",
+            "dialogue": f"假设你是{subject_name}，面对对方的直接表态或施压，你会如何回应？",
+            "tradeoff": f"面对当前相互冲突的诉求与约束，{subject_name}会优先顾全哪一边，为什么？",
         }
     )
 
@@ -1308,6 +1349,8 @@ def run_stages_2_to_8(
     report("stage_6", 82, f"Stage 6：独立质检模型（{cfg.verifier_model}）正在并发核验 0/{len(samples)} 条样本")
     sys_s6 = (
         "You are an independent QA & anti-leakage auditor. Sparse profiles or null fields are EXPECTED and VALID for autobiographies. "
+        "For 'dialogue' and 'tradeoff' tasks, a natural 1st-person conversational reply or concise value-tradeoff explanation is VALID "
+        "as long as the core decision, stance, and rationale are strictly faithful to the original segments without inventing facts or leaking outcomes. "
         "Mark 'reject' for genuine errors: wrong_subject (action done by someone else or editor/compiler), unsupported_fact, unsupported_label, "
         "future_leakage (post-decision outcomes, reflections, preface, or subject's death inside input), or label_leakage (input directly states the answer). "
         "IMPORTANT: Whenever status is NOT 'pass', you MUST include at least one concrete item in 'issues' explaining why. "

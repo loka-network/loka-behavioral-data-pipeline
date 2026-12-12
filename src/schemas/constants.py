@@ -32,7 +32,7 @@ PROFILE_EVIDENCE_TYPES = (
 )
 CONFIDENCE_LEVELS = ("high", "medium", "low")
 
-TASKS = ("action", "motivation", "preference")
+TASKS = ("action", "motivation", "preference", "dialogue", "tradeoff")
 LABEL_SOURCES = ("explicit_self_report", "external_record", "observed_choice")
 
 QC_STATUSES = ("pass", "needs_review", "reject")

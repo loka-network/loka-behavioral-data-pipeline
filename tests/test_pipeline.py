@@ -139,6 +139,33 @@ class PipelinePhase1Tests(unittest.TestCase):
         self.assertIn("TASK: action", pp[0]["prompt"])
         self.assertNotIn("metadata", pp[0])
 
+        # Verify diverse dialogue & tradeoff tasks validate and export cleanly
+        for t_name, q_txt, out_val in [
+            ("dialogue", "Your mother asks if taking the Morocco post will hurt your career. How do you reply?", "I will accept the post so you and my brothers are cared for."),
+            ("tradeoff", "Between career promotion and supporting his widowed mother, which does he prioritize?", "He prioritizes family financial duty over direct diplomatic promotion."),
+        ]:
+            s_div = {
+                "sample_id": f"S_{t_name}",
+                "person_id": "P1",
+                "target_event_id": "E1",
+                "task": t_name,
+                "input": {
+                    "temporal_context": {"age": 28, "life_stage": "early"},
+                    "profile": {"demographics": {"sex": "male"}, "moral_values": {"loyalty": "high"}},
+                    "history": [{"summary": "Prior event."}],
+                    "scenario": {"description": "Dilemma."},
+                    "question": q_txt,
+                    "options": [],
+                },
+                "output": {"value": out_val},
+                "metadata": {"group_id": "G1"},
+            }
+            self.assertEqual(validate_sample(s_div), [])
+            exp = format_samples_for_training([s_div], fmt="raw")[0]
+            self.assertEqual(exp["task"], t_name)
+            self.assertEqual(exp["output"], out_val)
+            self.assertNotIn("metadata", exp)
+
     def test_workbench_basic_auth_and_health(self) -> None:
         import base64
         import io
