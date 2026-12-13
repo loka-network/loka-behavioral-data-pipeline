@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hmac
 import io
 import json
@@ -51,6 +52,66 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
 
 
+_RUN_SUMMARY_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _fast_count_lines(path: Path) -> int:
+    if not path.exists():
+        return 0
+    try:
+        with path.open("rb") as f:
+            return sum(1 for line in f if line.strip())
+    except OSError:
+        return 0
+
+
+def _summarize_run_fast(d: Path) -> dict[str, Any]:
+    """Fast, mtime-cached summary for /api/overview (avoids full JSONL validation across hundreds of runs)."""
+    try:
+        max_mtime = max((p.stat().st_mtime for p in d.iterdir()), default=0.0)
+    except OSError:
+        max_mtime = 0.0
+    key = str(d)
+    cached = _RUN_SUMMARY_CACHE.get(key)
+    if cached and cached[0] == max_mtime:
+        return cached[1]
+
+    src = _read_json(d / STAGE_FILES["stage_0"]) or {}
+    summary = _read_json(d / STAGE_FILES["stage_8_summary"]) or {}
+    counts = summary.get("counts") if isinstance(summary.get("counts"), dict) else {}
+
+    stage_status: dict[str, dict[str, Any]] = {}
+    for st_key, fname in STAGE_FILES.items():
+        fp = d / fname
+        present = fp.exists()
+        cnt: int | None = None
+        if st_key == "stage_8_samples" and present:
+            cnt = counts.get("valid_original_samples")
+            if not isinstance(cnt, int):
+                cnt = _fast_count_lines(fp)
+        elif st_key == "stage_1" and present and isinstance(counts.get("segments"), int):
+            cnt = counts["segments"]
+        elif st_key == "stage_3" and present and isinstance(counts.get("events"), int):
+            cnt = counts["events"]
+        stage_status[st_key] = {"present": present, "count": cnt}
+
+    valid = bool(src) and (d / STAGE_FILES["stage_1"]).exists()
+    item = {
+        "run_id": d.name,
+        "book_id": src.get("book_id", d.name),
+        "title": src.get("title") or src.get("book_id") or d.name,
+        "person_id": (src.get("subject") or {}).get("person_id"),
+        "display_name": (src.get("subject") or {}).get("display_name"),
+        "source_type": (src.get("source") or {}).get("type", "unknown"),
+        "language": (src.get("source") or {}).get("language", ""),
+        "valid": valid,
+        "total_errors": 0 if valid else 1,
+        "stage_status": stage_status,
+    }
+    _RUN_SUMMARY_CACHE[key] = (max_mtime, item)
+    return item
+
+
 def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
     if not runs_root.exists():
         return []
@@ -58,23 +119,7 @@ def _list_runs(runs_root: Path) -> list[dict[str, Any]]:
     for d in sorted(runs_root.iterdir()):
         if not d.is_dir() or d.name.startswith("_"):
             continue
-        src = _read_json(d / STAGE_FILES["stage_0"]) or {}
-        val = validate_run_dir(d)
-        out.append(
-            {
-                "run_id": d.name,
-                "book_id": src.get("book_id", d.name),
-                "title": src.get("title") or src.get("book_id") or d.name,
-                "person_id": (src.get("subject") or {}).get("person_id"),
-                "display_name": (src.get("subject") or {}).get("display_name"),
-                "source_type": (src.get("source") or {}).get("type", "unknown"),
-                "language": (src.get("source") or {}).get("language", ""),
-                "valid": val["valid"],
-                "total_errors": val["total_errors"],
-                "stage_status": val["stage_status"],
-                "profile_fill_stats": val["profile_fill_stats"],
-            }
-        )
+        out.append(_summarize_run_fast(d))
     return out
 
 
@@ -115,20 +160,25 @@ def make_handler(
             self.wfile.write(body)
             return False
 
+        def _send_bytes(self, body: bytes, content_type: str, status: int = HTTPStatus.OK) -> None:
+            accept_enc = self.headers.get("Accept-Encoding", "") if hasattr(self, "headers") and self.headers else ""
+            use_gzip = "gzip" in accept_enc.lower() and len(body) > 1024
+            payload = gzip.compress(body, compresslevel=5) if use_gzip else body
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            if use_gzip:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
         def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._send_bytes(body, "application/json; charset=utf-8", status=status)
 
         def _send_html(self, html_bytes: bytes) -> None:
-            self.send_response(HTTPStatus.OK)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.send_header("Content-Length", str(len(html_bytes)))
-            self.end_headers()
-            self.wfile.write(html_bytes)
+            self._send_bytes(html_bytes, "text/html; charset=utf-8", status=HTTPStatus.OK)
 
         def _read_body_json(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0"))

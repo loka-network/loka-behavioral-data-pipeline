@@ -318,21 +318,28 @@ async function api(url, opts) {
   return data;
 }
 
+let _refreshInFlight = false;
 async function refreshAll() {
-  setStatus('正在刷新...');
-  STATE.overview = await api('/api/overview');
-  const llm = STATE.overview?.llm_config || {};
-  const cfgBtn = document.getElementById('api-cfg-btn');
-  if (cfgBtn) {
-    cfgBtn.textContent = llm.has_api_key ? `⚙ API 已配 (${llm.extractor_model})` : '⚙ API 配置（未填Key）';
+  if (_refreshInFlight) return;
+  _refreshInFlight = true;
+  try {
+    setStatus('正在刷新...');
+    STATE.overview = await api('/api/overview');
+    const llm = STATE.overview?.llm_config || {};
+    const cfgBtn = document.getElementById('api-cfg-btn');
+    if (cfgBtn) {
+      cfgBtn.textContent = llm.has_api_key ? `⚙ API 已配 (${llm.extractor_model})` : '⚙ API 配置（未填Key）';
+    }
+    renderSidebarRuns();
+    if (STATE.view === 'run' && STATE.currentRunId) {
+      await loadRun(STATE.currentRunId);
+    } else {
+      renderMain();
+    }
+    setStatus('已更新');
+  } finally {
+    _refreshInFlight = false;
   }
-  renderSidebarRuns();
-  if (STATE.view === 'run' && STATE.currentRunId) {
-    await loadRun(STATE.currentRunId);
-  } else {
-    renderMain();
-  }
-  setStatus('已更新');
 }
 
 function renderSidebarRuns() {
